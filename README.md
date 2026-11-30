@@ -66,6 +66,19 @@ scripts/install.sh            # 默认取 app/build/outputs/apk/debug/app-debug.
 | `overrideGreetings` | `true` | 自动改写 greet:morning/night 的唤醒提示，要求先调 `phone_status` |
 | `staleMinutes` / `retentionDays` / `dailyRetentionDays` | 180 / 30 / 400 | 过期与保留 |
 
+## 卸载 / 禁用时的收尾
+
+- WebUI 里卸载或禁用插件时，插件的 dispose 会：把所有 `greet:*` 里追加的 “先调 phone_status” 去掉；删除自己建的 `phone-greet:*` 任务。reload 不清理（新实例会立即按配置重建）。
+- 离线场景（停服务、直接删 `chatluna.yml` 节点）dispose 不会执行，用脚本补：
+
+```sh
+systemctl stop chatluna
+python3 scripts/phone-status-offline-cleanup.py --db /root/chatluna/data/chatluna.db
+systemctl start chatluna
+```
+
+- 故意保留的数据：`chatluna_phone_events` 历史、`/root/chatluna/data/phone-status/token`。需要彻底清掉时手工删表与令牌文件。
+
 ## 行为边界
 
 - 静默时段（默认 23:00-07:00）定时任务跳过；手动「立即上报」不受限。
