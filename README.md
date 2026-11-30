@@ -29,11 +29,14 @@ cd /srv/services/phone-pulse
 
 `local.properties` 指向 `sdk.dir=/opt/android-sdk`；依赖走 `~/.gradle/gradle.properties` 里的 `127.0.0.1:7890` 代理。
 
-安装：
+安装（vivo 每次 adb install 都会弹“安全守护 → 继续安装”，脚本会自动点掉，无需人工）：
 
 ```sh
-/opt/android-sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
+scripts/install.sh            # 默认取 app/build/outputs/apk/debug/app-debug.apk
 ```
+
+脚本把 APK 传到工作站（`ADB_HOST=win-clip`），用工作站的 adb 装到 `10CF8403GA0049P`；
+检测到 `com.android.packageinstaller` 的确认框时自动点「继续安装」（坐标 540,2120）。
 
 ## 配对
 
