@@ -83,7 +83,7 @@
 
 ## 5. 提示词块与主人绑定
 
-主人身份按顺序判定：`ownerIds`（手动，支持 `userId` 或 `platform:userId`）→ 权限服务 `ctx.permissions.owners(platform, selfId)` → `ctx.permissions.levelOf(subject) >= 5`（WebUI「设置主人」写入的 level 5 用户）。结果缓存 5 分钟。
+主人身份只有一条规则：`ownerIds` 填了 = 注入，留空 = 不注入。首次安装时插件从权限服务的 `authority:5 allow` 规则（WebUI「设置主人」）自动读一次，写回自己的配置（`ownerIds` + 隐藏的 `ownerInitialized`），之后不会再自动填；想关掉就把列表清空。
 
 注入开关：`injectPrompt`（私聊，默认开）与 `injectGroup`（群聊，默认关）。群聊里只有显式打开才会看到 `[手机状态]` 块。
 
@@ -101,7 +101,7 @@
 
 ChatLuna 的默认早晚安是 rhythm 插件建的 `wake` job（`key=greet:morning/night`，`action.reason` 就是唤醒提示）。插件在启动和 `chatluna/schedule-change` 时扫描这类 job，用 `ctx.schedule.update` 在 reason 后面追加：
 
-- 私聊：`先用 phone_status 取主人手机状态（昨夜睡眠/亮屏、今日步数、屏幕时间、电量），问候里引用真实数字；missing 里的字段不要编造。`
+- 私聊：`先用 phone_status 取主人手机状态（昨夜睡眠/亮屏、今日步数、屏幕时间、电量），问候里引用真实数字；missing 里的字段不要编造。`（重建的私聊任务 `category=rhythm`，在 WebUI「作息」分组下）
 - 群聊：只允许引用作息类数字（睡眠、步数、电量），不提应用明细与位置。
 
 改写是幂等的（reason 已含 `phone_status` 就跳过），保留 key/trigger/owner，rhythm 下次 reconcile 重建后会被再次补上。开关 `overrideGreetings`（默认开）。
