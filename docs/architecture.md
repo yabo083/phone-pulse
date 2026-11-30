@@ -81,17 +81,30 @@
 
 工具只读、`deferred: false`（问候前需要立即拿到，不能指望模型先搜索工具）。
 
-## 5. 提示词块（可选）
+## 5. 提示词块与主人绑定
 
-`injectPrompt` + `ownerIds` 同时配置时，注册 `context` 区块 `chatluna-phone-status`（order 40）：
+主人身份按顺序判定：`ownerIds`（手动，支持 `userId` 或 `platform:userId`）→ 权限服务 `ctx.permissions.owners(platform, selfId)` → `ctx.permissions.levelOf(subject) >= 5`（WebUI「设置主人」写入的 level 5 用户）。结果缓存 5 分钟。
+
+注入开关：`injectPrompt`（私聊，默认开）与 `injectGroup`（群聊，默认关）。群聊里只有显式打开才会看到 `[手机状态]` 块。
+
+注册 `context` 区块 `chatluna-phone-status`（order 40）：
 
 ```
 [手机状态] 2026-11-30 20:18 上报（8 分钟前）：昨夜睡眠 6h42m（00:14-06:56）；今日步数 6420；亮屏 192 分钟；电量 82% 充电中。
 ```
 
-- 只对 `userId` 或 `platform:userId` 命中 `ownerIds` 的会话注入；默认关闭，避免健康数据泄漏给任意私聊。
+- 只对主人注入；群聊默认关闭，避免健康数据泄漏。
 - 新鲜度超过 `injectMaxAgeMinutes`（默认 240）或数据 `stale` 时不注入。
 - 文本缓存 60 秒，块长度硬上限 400 字。
+
+## 5.1 早晚安定时任务提示改写
+
+ChatLuna 的默认早晚安是 rhythm 插件建的 `wake` job（`key=greet:morning/night`，`action.reason` 就是唤醒提示）。插件在启动和 `chatluna/schedule-change` 时扫描这类 job，用 `ctx.schedule.update` 在 reason 后面追加：
+
+- 私聊：`先用 phone_status 取主人手机状态（昨夜睡眠/亮屏、今日步数、屏幕时间、电量），问候里引用真实数字；missing 里的字段不要编造。`
+- 群聊：只允许引用作息类数字（睡眠、步数、电量），不提应用明细与位置。
+
+改写是幂等的（reason 已含 `phone_status` 就跳过），保留 key/trigger/owner，rhythm 下次 reconcile 重建后会被再次补上。开关 `overrideGreetings`（默认开）。
 
 ## 6. 手机端
 

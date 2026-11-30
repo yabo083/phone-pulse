@@ -55,6 +55,17 @@ scripts/install.sh            # 默认取 app/build/outputs/apk/debug/app-debug.
 | 勿扰访问 | 勿扰状态 | `state.dnd` 不发 |
 | 网络状态 | 网络类型 | `state.network` 为空 |
 
+## 服务端配置（WebUI → 插件设置 → 手机状态）
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `token` / `tokenFile` | 自动生成 | 上报令牌（0600） |
+| `ownerIds` | `[]` | 手动主人；留空则用 WebUI「设置主人」的 level 5 用户 |
+| `injectPrompt` | `true` | 私聊注入 `[手机状态]` 块 |
+| `injectGroup` | `false` | 群聊注入（默认关） |
+| `overrideGreetings` | `true` | 自动改写 greet:morning/night 的唤醒提示，要求先调 `phone_status` |
+| `staleMinutes` / `retentionDays` / `dailyRetentionDays` | 180 / 30 / 400 | 过期与保留 |
+
 ## 行为边界
 
 - 静默时段（默认 23:00-07:00）定时任务跳过；手动「立即上报」不受限。
