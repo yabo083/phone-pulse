@@ -1,0 +1,121 @@
+# 手机状态上报：架构与契约
+
+版本 1，2026-11-30。实现：ChatLuna v2 插件 `/srv/chatluna/kit/external/phone-status/index.mjs` + Android App `Phone Pulse`（本仓库）。
+
+## 1. 数据契约
+
+一次上报是一个 JSON 对象：
+
+```json
+{
+  "v": 1,
+  "device": "vivo-v2425a",
+  "sentAt": "2026-11-30T20:10:00+08:00",
+  "events": [
+    { "kind": "battery", "at": "2026-11-30T20:10:00+08:00", "data": { "level": 82, "charging": true } },
+    { "kind": "state",   "at": "2026-11-30T20:10:00+08:00", "data": { "dnd": false, "screenOn": true, "network": "wifi" } },
+    { "kind": "daily",   "day": "2026-11-30", "at": "2026-11-30T20:10:00+08:00", "data": { "steps": 6420, "screenMinutes": 192, "unlocks": 48 } },
+    { "kind": "sleep",   "data": { "start": "2026-11-30T00:14:00+08:00", "end": "2026-11-30T06:56:00+08:00", "minutes": 402, "stages": [{ "stage": "deep", "minutes": 88 }] } }
+  ]
+}
+```
+
+- **kind 白名单**：`battery` / `state` / `sleep` / `daily` / `workout` / `heart` / `location`。未知 kind 与未知字段直接丢弃，不入库。
+- **单位**：电量 0-100；时长为分钟；步数为整数；时间一律 ISO-8601 带偏移。
+- **day**：服务端按 `config.timezone`（默认 `Asia/Shanghai`）从时间戳派生，不信任客户端的时区运算；`daily` 事件必须自带 `day`。
+- **幂等键**：样本 `${device}:${kind}:${at}`；`daily` `${device}:daily:${day}`；`sleep` `${device}:sleep:${start}`。
+- **乱序规则**：同键旧 `at` 丢弃；`daily` 是当天累计值，逐字段取大（步数/屏幕时间回退不会把数字改小）。
+- **体积上限**：请求体 64KB、单条事件 200 个、单条 value 序列化后 2KB。
+
+## 2. 摄入
+
+| 项 | 值 |
+|---|---|
+| `POST /phone/v1/ingest` | 上报（Bearer 令牌） |
+| `GET /phone/v1/ping` | 连通性/令牌校验 |
+| `GET /phone/v1/status` | 与 `phone_status` 工具同源，供 App/面板调试 |
+| `GET /phone/v1/history?days=1..31` | 与 `phone_history` 工具同源 |
+
+- 鉴权：`Authorization: Bearer <token>` 或 `x-phone-token`，SHA-256 摘要后 `timingSafeEqual`。令牌优先级：`config.token` > `tokenFile`（默认 `/root/chatluna/data/phone-status/token`，自动生成 0600）。
+- 限流：按 device 240 次/小时，内存计数表最多 64 个键，满了淘汰最旧的。
+- 入口裁剪：先看 `content-length`，再流式累计；超 64KB 立刻 `reader.cancel()` 返回 413，绝不读完再判断。
+- 事件发布：仅当有写入时 `ctx.emit('chatluna/phone-ingest', {...})`；没有订阅者不产生额外开销。
+
+## 3. 存储与保留
+
+单表 `chatluna_phone_events`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | string | 幂等键（主键） |
+| `device` / `kind` / `day` | string | 维度 |
+| `at` | integer | 样本时间（epoch ms） |
+| `value` | text | 白名单裁剪后的 JSON（≤2KB） |
+| `updated_at` | integer | 写入时间 |
+
+索引 `device` / `kind` / `day` / `at`。保留：样本类（battery/state/heart/location）`retentionDays`（默认 30 天），按天类（sleep/daily/workout）`dailyRetentionDays`（默认 400 天）。清理在插件启动时与每 6 小时执行一次。按当前上报频率（每小时 1 次 + 每天 1 条汇总），30 天约 800 行，无需分区。
+
+## 4. 工具面
+
+### `phone_status`
+
+无参数，返回约 1KB：
+
+```json
+{ "available": true, "device": "vivo-v2425a", "now": "2026-11-30 20:18",
+  "lastReportMinutes": 8, "stale": false,
+  "battery": { "level": 82, "charging": true, "minutesAgo": 8 },
+  "state": { "dnd": false, "screenOn": true, "network": "wifi" },
+  "sleepLastNight": { "day": "2026-11-30", "start": "00:14", "end": "06:56", "minutes": 402, "stages": ["deep:88"] },
+  "today": { "steps": 6420, "screenMinutes": 192, "unlocks": 48 },
+  "missing": ["睡眠", "电量"] }
+```
+
+超过 `staleMinutes`（默认 180）标记 `stale` 并给出 `note`；没有上报时 `available:false`。
+
+### `phone_history`
+
+参数 `days` 1-31（默认 7）。返回 `rows[]`（每天 `sleep{minutes,wake}` / `steps` / `screenMinutes` / `unlocks`）、`averages`、`missingDays[]`。行数上限 = `days`，约 2KB。
+
+工具只读、`deferred: false`（问候前需要立即拿到，不能指望模型先搜索工具）。
+
+## 5. 提示词块（可选）
+
+`injectPrompt` + `ownerIds` 同时配置时，注册 `context` 区块 `chatluna-phone-status`（order 40）：
+
+```
+[手机状态] 2026-11-30 20:18 上报（8 分钟前）：昨夜睡眠 6h42m（00:14-06:56）；今日步数 6420；亮屏 192 分钟；电量 82% 充电中。
+```
+
+- 只对 `userId` 或 `platform:userId` 命中 `ownerIds` 的会话注入；默认关闭，避免健康数据泄漏给任意私聊。
+- 新鲜度超过 `injectMaxAgeMinutes`（默认 240）或数据 `stale` 时不注入。
+- 文本缓存 60 秒，块长度硬上限 400 字。
+
+## 6. 手机端
+
+- 采集：BatteryManager（电量/充电）、PowerManager（亮屏）、NotificationManager（勿扰，需授权）、ConnectivityManager（网络）、UsageStatsManager（今日屏幕分钟数 + 解锁次数，需“使用情况访问”）、Health Connect（昨夜睡眠 + 今日步数）。
+- 上报：WorkManager 周期任务（15 分钟起，默认 60），手动“立即上报”不受静默时段限制；静默时段（默认 23:00-07:00）定时任务跳过。
+- 离线：整条 payload 存本地 `outbox.json`，上限 20 条 / 单条 32KB，成功前按顺序补发；失败不丢数据但也不无限增长。
+- 隐私：不采集应用列表、通知内容、精确位置；配对只存服务器地址与令牌；不引入账号体系。
+
+## 7. 不变量
+
+1. 任一请求占用的内存 ≤ 64KB 载荷 + 200 个事件对象；超出即拒绝。
+2. 同一幂等键在任意重复投递下只产生一行，`daily` 计数单调不减。
+3. 工具输出有界：`phone_status` ≤ 约 1KB，`phone_history` ≤ 31 行、约 2KB。
+4. 数据生命周期有界：样本 30 天、日汇总 400 天，超期物理删除。
+5. 无推送数据时不影响对话：工具返回 `available:false`，提示词块返回空串，不抛错。
+
+## 8. 四问自审
+
+- **10MB 脏载荷**：`content-length` 先挡；分块流累计到 64KB 即取消连接并 413；进入内存的峰值不超过 64KB；不落盘、不回显。
+- **异步倒挂**：摄入只在单个事件循环内完成“解析 → 裁剪 → 批量 upsert”，没有串行外部 I/O；`daily` 合并按 `at` 单调，晚到的旧包被丢。工具读取是本地 SQLite，单次 4 条小查询。
+- **静默状态变异**：每次写入有 `updated_at` 与事件 `chatluna/phone-ingest`；同键覆盖只在 `at` 更大时发生，旧包不覆盖新包。
+- **24 小时常驻增长**：限流表 64 键硬上限；数据库有保留期清理；提示词缓存只有 1 条；工具不缓存结果集。
+
+## 9. 不在本期范围
+
+- 拉取模式（服务器主动连手机）：手机没有稳定入站地址，收益低于成本。
+- 全量健康适配（心率/HRV/运动）：先接 HC Webhook 适配器，不重写采集。
+- WebUI 面板卡片：先由 App 自身“今日状态”承担，面板需求出现再加。
+- 前台服务常驻：为了更准的节拍牺牲电池与通知栏，不值得。

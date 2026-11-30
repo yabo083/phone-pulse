@@ -1,0 +1,63 @@
+# Phone Pulse
+
+把手机状态推给家里的 ChatLuna，让早晚安基于真实作息，而不是模型的猜测。
+
+- 服务端插件：`/srv/chatluna/kit/external/phone-status/index.mjs`（契约见 [`docs/architecture.md`](docs/architecture.md)）
+- 方案取舍与候选 App 调研：[`docs/research.md`](docs/research.md)
+- 包名 `miyakko.phonepulse`，minSdk 26 / targetSdk 35，Kotlin + Compose。
+
+## 发送什么
+
+| 事件 | 字段 | 来源 |
+|---|---|---|
+| `battery` | 电量 0-100、是否充电 | BatteryManager |
+| `state` | 亮屏、勿扰、网络类型 | PowerManager / NotificationManager / ConnectivityManager |
+| `daily` | 今日步数、屏幕分钟数、解锁次数 | Health Connect / UsageStatsManager |
+| `sleep` | 昨夜睡眠区间、时长 | Health Connect |
+
+不发应用列表、通知内容、精确位置；没有对应权限的字段整条不发，不填假值。
+
+## 构建
+
+```sh
+cd /srv/services/phone-pulse
+/opt/gradle-8.11.1/bin/gradle :app:assembleDebug
+# 产物 app/build/outputs/apk/debug/app-debug.apk
+```
+
+`local.properties` 指向 `sdk.dir=/opt/android-sdk`；依赖走 `~/.gradle/gradle.properties` 里的 `127.0.0.1:7890` 代理。
+
+安装：
+
+```sh
+/opt/android-sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## 配对
+
+1. 手机上填服务器地址（如 `https://chatluna.bren9np.local` 或内网 `http://192.168.0.107:5028`）与令牌。
+2. 令牌在服务器：`/root/chatluna/data/phone-status/token`（0600）。换令牌 = 删文件并重启 `chatluna.service`，再回 App 重新配对。
+3. 「测试连接」会区分 `tls` / `timeout` / `auth` / `dns`，失败原因不糊成“网络错误”。
+4. 保存后 WorkManager 立即排一次任务，之后按节拍（15/30/60/120 分钟）上报。
+
+## 权限
+
+| 权限 | 用途 | 不给会怎样 |
+|---|---|---|
+| Health Connect（睡眠、步数） | 昨夜睡眠、今日步数 | 对应事件不发 |
+| 使用情况访问 | 屏幕时间、解锁次数 | `daily` 只剩步数 |
+| 勿扰访问 | 勿扰状态 | `state.dnd` 不发 |
+| 网络状态 | 网络类型 | `state.network` 为空 |
+
+## 行为边界
+
+- 静默时段（默认 23:00-07:00）定时任务跳过；手动「立即上报」不受限。
+- 服务器不可达时整条 payload 进本地队列（最多 20 条 / 单条 32KB），恢复后按顺序补发。
+- 不做前台常驻服务：WorkManager 在 Doze 下会被合并，节拍不保证准点；这是为每天只看 10 秒的工具刻意做的取舍。
+- 不做云端账号、分析 SDK、崩溃上报。
+
+## 已知缺口
+
+- Health Connect 目前只读睡眠与步数；心率/HRV/运动留给后续版本的适配器（HC Webhook / Life Dashboard）。
+- 锁屏解锁次数用 `USER_PRESENT` 事件近似；不同 ROM 的事件密度不同。
+- vivo / OriginOS 可能要求把 App 加入电池优化白名单，否则后台任务会被推迟。
