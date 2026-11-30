@@ -12,10 +12,12 @@
 |---|---|---|
 | `battery` | 电量 0-100、是否充电 | BatteryManager |
 | `state` | 亮屏、勿扰、网络类型 | PowerManager / NotificationManager / ConnectivityManager |
-| `daily` | 今日步数、屏幕分钟数、解锁次数 | Health Connect / UsageStatsManager |
-| `sleep` | 昨夜睡眠区间、时长 | Health Connect |
+| `daily` | 今日步数、屏幕分钟数、解锁次数 | 计步器 / UsageStatsManager |
+| `screen` | 亮屏/熄屏时间点（最近 24h，≤80 条） | UsageStatsManager（使用情况访问） |
+| `usage` | 每个应用的前台分钟数（≤12 个，仅应用名与时长） | UsageStatsManager（使用情况访问） |
+| `sleep` | 昨夜睡眠区间、时长 | Health Connect（有则发；没有时服务端用屏幕缺口推断） |
 
-不发应用列表、通知内容、精确位置；没有对应权限的字段整条不发，不填假值。
+不发通知内容、聊天内容、应用内内容、精确位置；应用只发名称与前台分钟数。没有对应权限的字段整条不发，不填假值。
 
 ## 构建
 
@@ -45,7 +47,8 @@ cd /srv/services/phone-pulse
 | 权限 | 用途 | 不给会怎样 |
 |---|---|---|
 | Health Connect（睡眠、步数） | 昨夜睡眠、今日步数 | 对应事件不发 |
-| 使用情况访问 | 屏幕时间、解锁次数 | `daily` 只剩步数 |
+| 使用情况访问 | 屏幕时间、解锁次数、亮/熄屏时间点、每应用前台时长 | 对应事件不发 |
+| 身体活动 | 计步器 | `daily.steps` 缺失 |
 | 勿扰访问 | 勿扰状态 | `state.dnd` 不发 |
 | 网络状态 | 网络类型 | `state.network` 为空 |
 

@@ -20,10 +20,12 @@
 }
 ```
 
-- **kind 白名单**：`battery` / `state` / `sleep` / `daily` / `workout` / `heart` / `location`。未知 kind 与未知字段直接丢弃，不入库。
+- **kind 白名单**：`battery` / `state` / `sleep` / `daily` / `usage` / `screen` / `workout` / `heart` / `location`。未知 kind 与未知字段直接丢弃，不入库。
+- `screen`：`{ at, data: { on } }`，亮屏/熄屏时间点；App 每次上报最近 24 小时的转变，最多 80 条。
+- `usage`：`{ day, data: { apps: [{ name, minutes }], totalMinutes } }`，每个应用的前台时长，最多 12 个；只发应用名与分钟数，不发内容。
 - **单位**：电量 0-100；时长为分钟；步数为整数；时间一律 ISO-8601 带偏移。
 - **day**：服务端按 `config.timezone`（默认 `Asia/Shanghai`）从时间戳派生，不信任客户端的时区运算；`daily` 事件必须自带 `day`。
-- **幂等键**：样本 `${device}:${kind}:${at}`；`daily` `${device}:daily:${day}`；`sleep` `${device}:sleep:${start}`。
+- **幂等键**：样本 `${device}:${kind}:${at}`；`daily` `${device}:daily:${day}`；`usage` `${device}:usage:${day}`；`sleep` `${device}:sleep:${start}`。
 - **乱序规则**：同键旧 `at` 丢弃；`daily` 是当天累计值，逐字段取大（步数/屏幕时间回退不会把数字改小）。
 - **体积上限**：请求体 64KB、单条事件 200 个、单条 value 序列化后 2KB。
 
@@ -93,10 +95,17 @@
 
 ## 6. 手机端
 
-- 采集：BatteryManager（电量/充电）、PowerManager（亮屏）、NotificationManager（勿扰，需授权）、ConnectivityManager（网络）、UsageStatsManager（今日屏幕分钟数 + 解锁次数，需“使用情况访问”）、Health Connect（昨夜睡眠 + 今日步数）。
+- 采集：BatteryManager（电量/充电）、PowerManager（亮屏）、NotificationManager（勿扰，需授权）、ConnectivityManager（网络）、UsageStatsManager（今日屏幕分钟数、解锁次数、亮/熄屏时间点、每应用前台时长，需“使用情况访问”）、SensorManager `TYPE_STEP_COUNTER`（今日步数，需“身体活动”权限，按天基线差）、Health Connect（昨夜睡眠，可选）。
+- 步数基线：计步器是开机累计值；当天第一次读到时把当前值当基线，所以 App 当天首次运行之前的步数拿不到。跨天后的基线由周期任务在凌晨附近捕获。
+- 隐私：不发通知内容、聊天内容、应用内内容或位置；只发应用名与前台分钟数。
 - 上报：WorkManager 周期任务（15 分钟起，默认 60），手动“立即上报”不受静默时段限制；静默时段（默认 23:00-07:00）定时任务跳过。
 - 离线：整条 payload 存本地 `outbox.json`，上限 20 条 / 单条 32KB，成功前按顺序补发；失败不丢数据但也不无限增长。
 - 隐私：不采集应用列表、通知内容、精确位置；配对只存服务器地址与令牌；不引入账号体系。
+
+## 6.1 睡眠的两条来源
+
+1. Health Connect 的 `SleepSessionRecord`（手环/健康 App 写入时才有）；vivo/OriginOS 的“健康连接”当前没有写入睡眠记录，读回为空。
+2. 没有 HC 睡眠时，用夜里的屏幕缺口推断：最后一次熄屏（20:00 后或凌晨 4 点前）到下一次亮屏且不晚于 12:00，缺口 ≥60 分钟，取最长的一段，输出 `derivedSleep` 且 `source: "screen-off-gap"`——明确标注是推断，不是实测。
 
 ## 7. 不变量
 

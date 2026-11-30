@@ -30,6 +30,18 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastReportAt", 0L)
         set(value) = sp.edit().putLong("lastReportAt", value).apply()
 
+    var stepDay: String
+        get() = sp.getString("stepDay", "") ?: ""
+        set(value) = sp.edit().putString("stepDay", value).apply()
+
+    var stepLastTotal: Long
+        get() = sp.getLong("stepLastTotal", -1L)
+        set(value) = sp.edit().putLong("stepLastTotal", value).apply()
+
+    var stepAccum: Long
+        get() = sp.getLong("stepAccum", 0L)
+        set(value) = sp.edit().putLong("stepAccum", value).apply()
+
     var lastError: String
         get() = sp.getString("lastError", "") ?: ""
         set(value) = sp.edit().putString("lastError", value).apply()

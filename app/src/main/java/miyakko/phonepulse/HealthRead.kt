@@ -1,6 +1,7 @@
 package miyakko.phonepulse
 
 import android.content.Context
+import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.SleepSessionRecord
@@ -20,6 +21,7 @@ import java.time.temporal.ChronoUnit
  * 权限没给齐就返回 null，由上方决定不发送该事件。
  */
 object HealthRead {
+    private const val TAG = "PhonePulseHealth"
 
     val permissions: Set<String> = setOf(
         HealthPermission.getReadPermission(SleepSessionRecord::class),
@@ -32,10 +34,17 @@ object HealthRead {
     private fun client(context: Context): HealthConnectClient = HealthConnectClient.getOrCreate(context)
 
     suspend fun granted(context: Context): Boolean {
-        if (!available(context)) return false
+        if (!available(context)) {
+            Log.i(TAG, "health connect unavailable")
+            return false
+        }
         return try {
-            client(context).permissionController.getGrantedPermissions().containsAll(permissions)
-        } catch (_: Exception) {
+            val granted = client(context).permissionController.getGrantedPermissions()
+            val ok = granted.containsAll(permissions)
+            Log.i(TAG, "granted=${granted.size} needed=${permissions.size} ok=$ok missing=${permissions - granted}")
+            ok
+        } catch (error: Exception) {
+            Log.w(TAG, "permission check failed", error)
             false
         }
     }
@@ -62,7 +71,8 @@ object HealthRead {
                 .put("start", best.startTime.toString())
                 .put("end", best.endTime.toString())
                 .put("minutes", minutes)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "read sleep failed", error)
             null
         }
     }
@@ -79,7 +89,8 @@ object HealthRead {
                 )
             )
             response[StepsRecord.COUNT_TOTAL]?.coerceIn(0, 200_000)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "read steps failed", error)
             null
         }
     }

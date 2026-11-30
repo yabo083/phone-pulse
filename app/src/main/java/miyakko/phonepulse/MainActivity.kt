@@ -92,6 +92,9 @@ private fun PulseApp() {
             var preview by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
 
+            LaunchedEffect(paired) {
+                if (paired) Scheduler.syncNow(context)
+            }
             LaunchedEffect(paired, tab) {
                 if (paired) snapshot = Sync.collect(context)
             }
@@ -318,10 +321,15 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
     var quietStart by remember { mutableStateOf(prefs.quietStart) }
     var quietEnd by remember { mutableStateOf(prefs.quietEnd) }
     var message by remember { mutableStateOf("") }
+    var healthGranted by remember { mutableStateOf<Boolean?>(null) }
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { healthGranted = HealthRead.granted(context) }
 
     val healthLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
+    ) { }
+    val activityLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
     ) { }
 
     Column {
@@ -350,7 +358,15 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
         Text("静默时段内定时上报跳过；手动「立即上报」不受影响。", fontSize = 12.sp, color = Muted)
 
         SectionTitle("权限")
-        PermissionRow("Health Connect（睡眠、步数）", if (HealthRead.available(context)) "可读取" else "未安装") {
+        PermissionRow(
+            "Health Connect（睡眠、步数）",
+            when {
+                !HealthRead.available(context) -> "未安装"
+                healthGranted == null -> "检查中…"
+                healthGranted == true -> "已授权"
+                else -> "未授权"
+            }
+        ) {
             if (HealthRead.available(context)) {
                 val contract = PermissionController.createRequestPermissionResultContract()
                 healthLauncher.launch(contract.createIntent(context, HealthRead.permissions))
@@ -358,10 +374,22 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
                 context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=com.google.android.apps.healthdata")))
             }
         }
+        PermissionRow(
+            "身体活动（手动计步）",
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.ACTIVITY_RECOGNITION
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) "已授权" else "未授权"
+        ) {
+            activityLauncher.launch(android.Manifest.permission.ACTIVITY_RECOGNITION)
+        }
         PermissionRow("使用情况访问（屏幕时间、解锁）", if (Collector.hasUsageAccess(context)) "已授权" else "未授权") {
             context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
-        PermissionRow("勿扰状态", "系统设置里授权") {
+        val dndGranted = (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+            .isNotificationPolicyAccessGranted
+        PermissionRow("勿扰状态", if (dndGranted) "已授权" else "未授权") {
             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
         }
 
@@ -395,7 +423,7 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
 
         HorizontalDivider(Modifier.padding(vertical = 20.dp), color = Border)
         Text(
-            "只会发送：电量/充电、亮屏/勿扰/网络、今日步数与屏幕分钟数、昨夜睡眠区间。不发送应用列表、通知内容、位置。",
+            "只会发送：电量/充电、亮屏/勿扰/网络、今日步数与屏幕分钟数、亮/熄屏时间点、每个应用的前台时长与应用名、昨夜睡眠区间。不发送通知内容、聊天内容、位置。",
             fontSize = 12.sp,
             color = Muted
         )

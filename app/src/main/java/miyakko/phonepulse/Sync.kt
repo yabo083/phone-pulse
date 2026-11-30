@@ -28,7 +28,9 @@ object Sync {
         val steps: Long? = null,
         val sleepMinutes: Long? = null,
         val sleepStart: String? = null,
-        val sleepEnd: String? = null
+        val sleepEnd: String? = null,
+        val screen: List<Signals.ScreenEvent> = emptyList(),
+        val apps: List<Signals.AppUse> = emptyList()
     )
 
     data class Outcome(val ok: Boolean, val kind: String, val message: String, val sent: Int)
@@ -38,7 +40,9 @@ object Sync {
         val state = Collector.state(context)
         val usage = Collector.usage(context)
         val sleep = HealthRead.lastSleep(context)
-        val steps = HealthRead.stepsToday(context)
+        val steps = HealthRead.stepsToday(context) ?: Signals.todaySteps(context, Prefs(context))
+        val screen = Signals.screenEvents(context, System.currentTimeMillis() - 24 * 3600_000L)
+        val apps = Signals.appUsage(context)
         Snapshot(
             battery = battery?.optInt("level")?.takeIf { battery.has("level") },
             charging = if (battery?.has("charging") == true) battery.optBoolean("charging") else null,
@@ -50,7 +54,9 @@ object Sync {
             steps = steps,
             sleepMinutes = sleep?.optLong("minutes")?.takeIf { sleep.has("minutes") },
             sleepStart = sleep?.optString("start")?.takeIf { it.isNotEmpty() },
-            sleepEnd = sleep?.optString("end")?.takeIf { it.isNotEmpty() }
+            sleepEnd = sleep?.optString("end")?.takeIf { it.isNotEmpty() },
+            screen = screen,
+            apps = apps
         )
     }
 
@@ -82,6 +88,32 @@ object Sync {
             events.put(JSONObject().put("kind", "daily").put("day", day).put("at", now).put("data", daily))
         }
 
+        for (event in snapshot.screen) {
+            events.put(
+                JSONObject()
+                    .put("kind", "screen")
+                    .put("at", isoOf(event.at))
+                    .put("data", JSONObject().put("on", event.on))
+            )
+        }
+
+        if (snapshot.apps.isNotEmpty()) {
+            val apps = JSONArray()
+            var total = 0
+            for (app in snapshot.apps) {
+                apps.put(JSONObject().put("name", app.name).put("minutes", app.minutes))
+                total += app.minutes
+            }
+            val data = JSONObject().put("apps", apps).put("totalMinutes", total)
+            events.put(
+                JSONObject()
+                    .put("kind", "usage")
+                    .put("day", java.time.LocalDate.now().toString())
+                    .put("at", now)
+                    .put("data", data)
+            )
+        }
+
         if (snapshot.sleepEnd != null && snapshot.sleepStart != null) {
             val data = JSONObject()
                 .put("start", snapshot.sleepStart)
@@ -91,6 +123,11 @@ object Sync {
         }
         return events
     }
+
+    private fun isoOf(ms: Long): String =
+        java.time.Instant.ofEpochMilli(ms)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
     fun payloadOf(snapshot: Snapshot): JSONObject {
         val now = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
