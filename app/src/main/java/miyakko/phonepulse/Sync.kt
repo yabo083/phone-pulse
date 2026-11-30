@@ -110,7 +110,7 @@ object Sync {
         val events = buildEvents(snapshot)
         if (events.length() == 0) return Outcome(false, "empty", "没有可上报的字段（权限未授予？）", 0)
 
-        val queue = (Outbox.read(context) + payloadOf(snapshot).toString()).distinct()
+        val queue = (Outbox.read(context) + payloadOf(snapshot).toString()).distinct().toMutableList()
         var sent = 0
         while (queue.isNotEmpty()) {
             val payload = queue.first()

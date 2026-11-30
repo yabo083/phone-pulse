@@ -95,7 +95,7 @@ object Collector {
             val event = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                if (event.eventType == UsageEvents.Event.USER_PRESENT) unlocks += 1
+                if (event.eventType == UsageEvents.Event.KEYGUARD_HIDDEN) unlocks += 1
             }
             minutes to unlocks.coerceAtMost(5000)
         } catch (_: Exception) {

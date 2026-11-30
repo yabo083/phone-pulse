@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "miyakko.phonepulse"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "miyakko.phonepulse"

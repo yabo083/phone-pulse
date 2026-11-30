@@ -117,7 +117,7 @@ private fun PulseApp() {
                 )
                 Spacer(Modifier.height(16.dp))
                 if (tab == "home") {
-                    Card(color = SurfaceDark, shape = RoundedCornerShape(12.dp), border = CardDefaults.outlinedCardBorder()) {
+                    Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), shape = RoundedCornerShape(12.dp), border = CardDefaults.outlinedCardBorder()) {
                         Column(Modifier.padding(16.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Metric("睡眠", sleepText(snapshot), Modifier.weight(1f))
@@ -170,7 +170,12 @@ private fun PulseApp() {
                         TextButton(onClick = { tab = "settings" }) { Text("设置", color = Muted) }
                     }
                 } else {
-                    SettingsScreen(prefs = prefs, onBack = { tab = "home" }, onChanged = { Scheduler.apply(context) })
+                    SettingsScreen(
+                        prefs = prefs,
+                        onBack = { tab = "home" },
+                        onChanged = { Scheduler.apply(context) },
+                        onUnpaired = { paired = false; tab = "home" }
+                    )
                 }
             }
 
@@ -307,7 +312,7 @@ private fun SetupScreen(onSaved: () -> Unit) {
 }
 
 @Composable
-private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Unit) {
+private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Unit, onUnpaired: () -> Unit) {
     val context = LocalContext.current
     var interval by remember { mutableStateOf(prefs.intervalMinutes) }
     var quietStart by remember { mutableStateOf(prefs.quietStart) }
@@ -398,7 +403,9 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
         TextButton(onClick = {
             prefs.serverUrl = ""
             prefs.token = ""
+            Outbox.clear(context)
             Scheduler.cancel(context)
+            onUnpaired()
         }) { Text("解除配对", color = Color(0xFFFF453A)) }
     }
 }

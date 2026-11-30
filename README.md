@@ -4,7 +4,7 @@
 
 - 服务端插件：`/srv/chatluna/kit/external/phone-status/index.mjs`（契约见 [`docs/architecture.md`](docs/architecture.md)）
 - 方案取舍与候选 App 调研：[`docs/research.md`](docs/research.md)
-- 包名 `miyakko.phonepulse`，minSdk 26 / targetSdk 35，Kotlin + Compose。
+- 包名 `miyakko.phonepulse`，minSdk 26 / targetSdk 35 / compileSdk 36（AGP 8.10.1，Health Connect 1.1.0 要求），Kotlin 2.0 + Compose。
 
 ## 发送什么
 
@@ -22,7 +22,7 @@
 ```sh
 cd /srv/services/phone-pulse
 /opt/gradle-8.11.1/bin/gradle :app:assembleDebug
-# 产物 app/build/outputs/apk/debug/app-debug.apk
+# 产物 app/build/outputs/apk/debug/app-debug.apk（约 12MB，2026-11-30 构建通过）
 ```
 
 `local.properties` 指向 `sdk.dir=/opt/android-sdk`；依赖走 `~/.gradle/gradle.properties` 里的 `127.0.0.1:7890` 代理。
