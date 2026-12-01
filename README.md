@@ -79,6 +79,12 @@ systemctl start chatluna
 
 - 故意保留的数据：`chatluna_phone_events` 历史、`/root/chatluna/data/phone-status/token`。需要彻底清掉时手工删表与令牌文件。
 
+## 后台保活与界面
+
+- 前台服务 `PulseService`（dataSync）带一条低优先级常驻通知，按用户节拍自己驱动上报；WorkManager 保留为兜底。vivo 会把后台 App 放进 frozen package，单靠 WorkManager 会停（实测 14:41 后再无上报）。
+- 设置页有「后台保活」项，直接请求电池优化豁免；OEM 的自启动/后台高耗电白名单仍需在系统设置里手动允许。
+- 静默时段用系统时间选择器（`Theme_DeviceDefault_Dialog_Alert`，走 OEM 皮肤），24 小时静默条可视化。
+
 ## 行为边界
 
 - 静默时段（默认 23:00-07:00）定时任务跳过；手动「立即上报」不受限。

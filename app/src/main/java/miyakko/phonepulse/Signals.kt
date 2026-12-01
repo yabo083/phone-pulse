@@ -76,6 +76,25 @@ object Signals {
         }
     }
 
+    /** 夜里的熄屏缺口：20:00 后或凌晨 4 点前熄屏，到次日中午前亮屏，取最长一段。近似睡眠。 */
+    fun sleepGap(events: List<ScreenEvent>, now: Long): Pair<Long, Long>? {
+        val zone = ZoneId.systemDefault()
+        val hourOf = { at: Long -> java.time.Instant.ofEpochMilli(at).atZone(zone).hour }
+        var best: Pair<Long, Long>? = null
+        for (index in events.indices) {
+            val event = events[index]
+            if (event.on) continue
+            val startHour = hourOf(event.at)
+            if (!(startHour >= 20 || startHour <= 4)) continue
+            val next = events.drop(index + 1).firstOrNull { it.on } ?: continue
+            if (hourOf(next.at) > 12) continue
+            val span = next.at - event.at
+            if (span < 60 * 60_000L) continue
+            if (best == null || span > (best!!.second - best!!.first)) best = event.at to next.at
+        }
+        return best
+    }
+
     /** 计步器累计值（开机以来）；没有传感器或读不到时返回 null。 */
     fun stepTotal(context: Context, timeoutMs: Long = 1500): Long? {
         val manager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -117,6 +136,7 @@ object Signals {
         val last = prefs.stepLastTotal
         if (last >= 0 && total >= last) prefs.stepAccum += total - last
         prefs.stepLastTotal = total
-        return prefs.stepAccum.coerceIn(0L, 200_000L)
+        // 0 不代表真的没走路，只代表还没测到增量；如实留空让服务端标 missing。
+        return prefs.stepAccum.takeIf { it > 0 }
     }
 }
