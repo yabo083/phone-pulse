@@ -84,6 +84,7 @@ systemctl start chatluna
 - 前台服务 `PulseService`（dataSync）带一条低优先级常驻通知，按用户节拍自己驱动上报；WorkManager 保留为兜底。vivo 会把后台 App 放进 frozen package，单靠 WorkManager 会停（实测 14:41 后再无上报）。
 - 设置页有「后台保活」项，直接请求电池优化豁免；OEM 的自启动/后台高耗电白名单仍需在系统设置里手动允许。
 - 静默时段用系统时间选择器（`Theme_DeviceDefault_Dialog_Alert`，走 OEM 皮肤），24 小时静默条可视化。
+- 「今天」页标题下有一行弱提示：`上次上报 MM-DD HH:mm · N 分钟前`，用绿/琥珀/红点表示新鲜度；失败时追加一条短错误。
 
 ## 行为边界
 

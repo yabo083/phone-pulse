@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.PermissionController
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
@@ -245,7 +246,9 @@ private fun TodayScreen(snapshot: Sync.Snapshot?, prefs: Prefs, message: String,
                 )
             }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(10.dp))
+        LastReportRow(prefs)
+        Spacer(Modifier.height(14.dp))
 
         // 睡眠：大数字 + 目标条 + 24 格夜间亮屏
         Panel(gradient = true) {
@@ -887,4 +890,57 @@ private fun formatMinutes(minutes: Long): String =
 private fun clockOf(at: Long): String {
     val time = java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalTime()
     return "%02d:%02d".format(time.hour, time.minute)
+}
+/** 上次上报：日期+时间+相对新鲜度；失败时给一条可读的原因。 */
+@Composable
+private fun LastReportRow(prefs: Prefs) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val at = prefs.lastReportAt
+    val failed = prefs.lastError.isNotEmpty()
+    val dot = when {
+        at == 0L -> Muted
+        failed -> ErrorC
+        now - at <= 35 * 60_000L -> Accent
+        now - at <= 180 * 60_000L -> Amber
+        else -> ErrorC
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (at == 0L) "尚未上报过数据" else "上次上报 ${stampOf(at)} · ${agoOf(at, now)}",
+                fontSize = 12.sp,
+                color = Muted
+            )
+        }
+        if (failed) {
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "上次推送失败：${prefs.lastError.take(90)}",
+                fontSize = 11.sp,
+                color = ErrorC
+            )
+        }
+    }
+}
+
+private fun stampOf(at: Long): String =
+    java.time.Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+
+private fun agoOf(at: Long, now: Long): String {
+    val minutes = ((now - at).coerceAtLeast(0L) / 60_000L)
+    return when {
+        minutes < 1 -> "刚刚"
+        minutes < 60 -> "${minutes} 分钟前"
+        minutes < 60 * 24 -> "${minutes / 60} 小时前"
+        else -> "${minutes / (60 * 24)} 天前"
+    }
 }
