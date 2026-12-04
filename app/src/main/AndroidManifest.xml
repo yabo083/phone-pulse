@@ -8,9 +8,11 @@
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission
@@ -32,10 +34,31 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PhonePulse">
 
+        <!-- dataSync 在 Android 15 上 24 小时只允许 6 小时；运行时只用 specialUse，
+             dataSync 留给 Android 10-13（那些版本没有 specialUse 类型）。 -->
         <service
             android:name=".PulseService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="periodic phone status reporting chosen by the user (battery, screen, steps)" />
+        </service>
+
+        <!-- 自己的 PendingIntent 触发，不需要别的应用发广播。 -->
+        <receiver
+            android:name=".PulseAlarmReceiver"
+            android:exported="false" />
+
+        <!-- 开机与覆盖安装后接回服务、WorkManager 与闹钟。 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".MainActivity"

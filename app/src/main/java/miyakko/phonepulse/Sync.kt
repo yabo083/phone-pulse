@@ -138,8 +138,13 @@ object Sync {
             .put("events", buildEvents(snapshot))
     }
 
-    suspend fun run(context: Context, manual: Boolean = false): Outcome = mutex.withLock {
+    /**
+     * @param budgetMs 大于 0 时整轮网络操作受这个预算约束（闹钟唤醒只有几秒窗口）；
+     *                 预算用完把剩余 payload 留在队列里，下一次接着发。
+     */
+    suspend fun run(context: Context, manual: Boolean = false, budgetMs: Long = 0L): Outcome = mutex.withLock {
         val prefs = Prefs(context)
+        val deadline = if (budgetMs > 0L) System.currentTimeMillis() + budgetMs else Long.MAX_VALUE
         if (!prefs.paired) return Outcome(false, "unpaired", "还没有配对服务器", 0)
         if (!manual && prefs.quiet(Collector.nowHabit())) return Outcome(true, "quiet", "静默时段，本次跳过", 0)
 
@@ -150,8 +155,14 @@ object Sync {
         val queue = (Outbox.read(context) + payloadOf(snapshot).toString()).distinct().toMutableList()
         var sent = 0
         while (queue.isNotEmpty()) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                Outbox.write(context, queue)
+                return Outcome(false, "deferred", "本轮时间预算用完，剩余 ${queue.size} 条排队", sent)
+            }
             val payload = queue.first()
-            when (val result = Net.post("${prefs.serverUrl}/phone/v1/ingest", prefs.token, payload)) {
+            val timeoutMs = remaining.coerceAtMost(Net.DEFAULT_TIMEOUT_MS.toLong()).toInt()
+            when (val result = Net.post("${prefs.serverUrl}/phone/v1/ingest", prefs.token, payload, timeoutMs)) {
                 is Net.Result.Failure -> {
                     Outbox.write(context, queue)
                     prefs.lastError = "${result.kind}: ${result.message}"
@@ -166,6 +177,8 @@ object Sync {
         }
         prefs.lastReportAt = System.currentTimeMillis()
         prefs.lastError = ""
+        // 每一轮成功上报之后都按最新节拍重排下一次唤醒（手动、WorkManager、闹钟三条路径共用）。
+        Alarms.scheduleNext(context)
         return Outcome(true, "ok", "已上报", sent)
     }
 

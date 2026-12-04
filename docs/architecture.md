@@ -111,14 +111,16 @@ ChatLuna 的默认早晚安是 rhythm 插件建的 `wake` job（`key=greet:morni
 ### 6.0 可靠性（2026-12-01 实测）
 
 - 故障：vivo 把 App 冻结后，WorkManager 周期任务不再执行（14:41 之后 74 分钟无上报），且未申请电池优化豁免。
-- 方案：前台服务 `dataSync` + 常驻通知按节拍驱动；WorkManager 兜底；设置页请求电池优化豁免；仍需要在 OEM 设置里允许自启动/后台高耗电。
+- 方案（2026-12-04 迭代）：前台服务 `specialUse` 常驻但不再轮询；上报节拍交给 `AlarmManager.setAndAllowWhileIdle` 的一次性唤醒（`PulseAlarmReceiver`，6 秒网络预算，`goAsync`）；`BootReceiver` 在开机/覆盖安装后接回服务、WorkManager 与闹钟；WorkManager 兜底；设置页请求电池优化豁免；仍需要在 OEM 设置里允许自启动/后台高耗电（vivo 会以 `skip for auto start` 跳过未白名单的清单广播）。
+- 为什么不用 `dataSync`：Android 15（API 35）起 `dataSync` 前台服务每 24 小时只允许累计 6 小时，超时由系统停掉；`specialUse` 没有该时长限制，且允许从 `BOOT_COMPLETED` 启动。
+- 为什么还要常驻通知：OEM 冻结需要前台进程兜底；但通知文案只在状态变化时刷新，不再每分钟重写。
 - 计步：`TYPE_STEP_COUNTER` 的累计值在该机长期不变且 Health Connect 无步数；客户端改为“只上报增量，0 视为未测到”，服务端按 missing 处理，不再伪造 0 步。
 
 
 - 采集：BatteryManager（电量/充电）、PowerManager（亮屏）、NotificationManager（勿扰，需授权）、ConnectivityManager（网络）、UsageStatsManager（今日屏幕分钟数、解锁次数、亮/熄屏时间点、每应用前台时长，需“使用情况访问”）、SensorManager `TYPE_STEP_COUNTER`（今日步数，需“身体活动”权限，按天基线差）、Health Connect（昨夜睡眠，可选）。
 - 步数基线：计步器是开机累计值；当天第一次读到时把当前值当基线，所以 App 当天首次运行之前的步数拿不到。跨天后的基线由周期任务在凌晨附近捕获。
 - 隐私：不发通知内容、聊天内容、应用内内容或位置；只发应用名与前台分钟数。
-- 上报：WorkManager 周期任务（15 分钟起，默认 60），手动“立即上报”不受静默时段限制；静默时段（默认 23:00-07:00）定时任务跳过。
+- 上报：闹钟唤醒（`setAndAllowWhileIdle`，节拍 15/30/60/120 分钟）+ WorkManager 周期任务兜底；手动“立即上报”不受静默时段限制；静默时段（默认 23:00-07:00）不排闹钟，下一轮直接排到静默结束。
 - 离线：整条 payload 存本地 `outbox.json`，上限 20 条 / 单条 32KB，成功前按顺序补发；失败不丢数据但也不无限增长。
 - 隐私：不采集应用列表、通知内容、精确位置；配对只存服务器地址与令牌；不引入账号体系。
 
@@ -147,4 +149,3 @@ ChatLuna 的默认早晚安是 rhythm 插件建的 `wake` job（`key=greet:morni
 - 拉取模式（服务器主动连手机）：手机没有稳定入站地址，收益低于成本。
 - 全量健康适配（心率/HRV/运动）：先接 HC Webhook 适配器，不重写采集。
 - WebUI 面板卡片：先由 App 自身“今日状态”承担，面板需求出现再加。
-- 前台服务常驻：为了更准的节拍牺牲电池与通知栏，不值得。

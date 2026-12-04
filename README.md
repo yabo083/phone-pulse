@@ -43,7 +43,7 @@ scripts/install.sh            # 默认取 app/build/outputs/apk/debug/app-debug.
 1. 手机上填服务器地址（如 `https://chatluna.bren9np.local` 或内网 `http://192.168.0.107:5028`）与令牌。
 2. 令牌在服务器：`/root/chatluna/data/phone-status/token`（0600）。换令牌 = 删文件并重启 `chatluna.service`，再回 App 重新配对。
 3. 「测试连接」会区分 `tls` / `timeout` / `auth` / `dns`，失败原因不糊成“网络错误”。
-4. 保存后 WorkManager 立即排一次任务，之后按节拍（15/30/60/120 分钟）上报。
+4. 保存后会立即上报一次，之后按节拍（15/30/60/120 分钟）由系统闹钟唤醒上报。
 
 ## 权限
 
@@ -81,8 +81,12 @@ systemctl start chatluna
 
 ## 后台保活与界面
 
-- 前台服务 `PulseService`（dataSync）带一条低优先级常驻通知，按用户节拍自己驱动上报；WorkManager 保留为兜底。vivo 会把后台 App 放进 frozen package，单靠 WorkManager 会停（实测 14:41 后再无上报）。
-- 设置页有「后台保活」项，直接请求电池优化豁免；OEM 的自启动/后台高耗电白名单仍需在系统设置里手动允许。
+- 前台服务 `PulseService`（`specialUse`）只负责让进程常驻、挂一条低优先级通知，**自己不轮询**；`dataSync` 在 Android 15 上 24 小时只允许 6 小时，会被系统掐掉，所以运行时用 `specialUse`，`dataSync` 只留给 Android 10-13。
+- 上报节拍由 `AlarmManager.setAndAllowWhileIdle` 的一次性唤醒驱动（`PulseAlarmReceiver`）：醒来跑一轮、发完再排下一次；要醒的时刻落在静默时段就直接排到静默结束，夜里零唤醒。非精确闹钟，不需要 `SCHEDULE_EXACT_ALARM`，Doze 下也能醒。
+- 每次唤醒只有 `goAsync` 的约 10 秒窗口，所以整轮网络操作压到 6 秒预算（`Sync.run(budgetMs=6000)`）：发不完留在离线队列里，下一轮接着发。
+- 重启或覆盖安装后由 `BootReceiver` 把服务、WorkManager 与闹钟接回来。**vivo 的「自启动」不在白名单时，系统会以 `skip for auto start` 直接跳过这条广播**（2026-12-04 实测），所以系统设置里必须允许自启动 + 后台高耗电。
+- 设置页有「后台保活」项，直接请求电池优化豁免；Android 13+ 首次启动会请求通知权限，否则前台服务的通知会被系统静默丢弃。
+- WorkManager 周期任务保留为兜底，节拍与设置页一致。
 - 静默时段用系统时间选择器（`Theme_DeviceDefault_Dialog_Alert`，走 OEM 皮肤），24 小时静默条可视化。
 - 「今天」页标题下有一行弱提示：`上次上报 MM-DD HH:mm · N 分钟前`，用绿/琥珀/红点表示新鲜度；失败时追加一条短错误。
 

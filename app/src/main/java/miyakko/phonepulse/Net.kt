@@ -15,18 +15,21 @@ object Net {
         data class Failure(val kind: String, val message: String) : Result()
     }
 
-    suspend fun get(url: String, token: String): Result = call("GET", url, token, null)
+    suspend fun get(url: String, token: String, timeoutMs: Int = DEFAULT_TIMEOUT_MS): Result =
+        call("GET", url, token, null, timeoutMs)
 
-    suspend fun post(url: String, token: String, body: String): Result = call("POST", url, token, body)
+    suspend fun post(url: String, token: String, body: String, timeoutMs: Int = DEFAULT_TIMEOUT_MS): Result =
+        call("POST", url, token, body, timeoutMs)
 
-    private suspend fun call(method: String, url: String, token: String, body: String?): Result =
+    private suspend fun call(method: String, url: String, token: String, body: String?, timeoutMs: Int): Result =
         withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null
             try {
                 connection = (URL(url).openConnection() as HttpURLConnection).apply {
                     requestMethod = method
-                    connectTimeout = 8_000
-                    readTimeout = 10_000
+                    // 闹钟路径只有几秒预算，调用方会把 timeoutMs 压到剩余时间内。
+                    connectTimeout = minOf(timeoutMs, 8_000).coerceAtLeast(500)
+                    readTimeout = timeoutMs.coerceAtLeast(500)
                     setRequestProperty("authorization", "Bearer $token")
                     if (body != null) {
                         doOutput = true
@@ -62,6 +65,9 @@ object Net {
                 connection?.disconnect()
             }
         }
+
+    /** 默认给足时间；闹钟唤醒时由调用方压到几秒。 */
+    const val DEFAULT_TIMEOUT_MS = 10_000
 
     private fun errorKind(status: Int): String = when (status) {
         401, 403 -> "auth"

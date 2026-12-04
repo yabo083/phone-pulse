@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -140,10 +141,22 @@ private fun PulseApp() {
     var busy by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    // Android 13+ 不给通知权限时，前台服务的常驻通知会被系统静默丢弃。
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notifyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(paired) {
         if (paired) {
             PulseService.start(context)
+            Alarms.scheduleNext(context)
             Scheduler.syncNow(context)
         }
     }
@@ -156,6 +169,7 @@ private fun PulseApp() {
             paired = true
             PulseService.start(context)
             Scheduler.apply(context)
+            Alarms.scheduleNext(context)
         })
         return
     }
@@ -166,9 +180,14 @@ private fun PulseApp() {
                 "settings" -> SettingsScreen(
                     prefs = prefs,
                     onBack = { tab = "today" },
-                    onChanged = { Scheduler.apply(context) },
+                    onChanged = {
+                        Scheduler.apply(context)
+                        // 节拍或静默时段改了，下一次唤醒要按新配置重排。
+                        Alarms.scheduleNext(context)
+                    },
                     onUnpaired = {
                         PulseService.stop(context)
+                        Alarms.cancel(context)
                         Scheduler.cancel(context)
                         paired = false
                         tab = "today"
@@ -192,6 +211,8 @@ private fun PulseApp() {
                 message = ""
                 scope.launch {
                     val outcome = Sync.run(context, manual = true)
+                    // 手动上报也算一轮节拍：下次唤醒从这次起算。
+                    Alarms.scheduleNext(context)
                     message = if (outcome.ok) "已推送给机器人" else "${outcome.kind}: ${outcome.message}"
                     snapshot = Sync.collect(context)
                     busy = false
@@ -586,8 +607,8 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
             QuietBar(quietStart, quietEnd)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TimeChip("从", quietStart) { quietStart = it; prefs.quietStart = it }
-                TimeChip("到", quietEnd) { quietEnd = it; prefs.quietEnd = it }
+                TimeChip("从", quietStart) { quietStart = it; prefs.quietStart = it; onChanged() }
+                TimeChip("到", quietEnd) { quietEnd = it; prefs.quietEnd = it; onChanged() }
             }
         }
 
@@ -672,6 +693,7 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
                 Pill("补发队列", false) {
                     scope.launch {
                         val outcome = Sync.run(context, manual = true)
+                        Alarms.scheduleNext(context)
                         message = if (outcome.ok) "已补发 ${outcome.sent} 条" else "${outcome.kind}: ${outcome.message}"
                     }
                 }
@@ -694,6 +716,7 @@ private fun SettingsScreen(prefs: Prefs, onBack: () -> Unit, onChanged: () -> Un
             prefs.serverUrl = ""
             prefs.token = ""
             Outbox.clear(context)
+            Alarms.cancel(context)
             Scheduler.cancel(context)
             PulseService.stop(context)
             onUnpaired()
