@@ -58,8 +58,11 @@ struct SettingsView: View {
                                 } label: {
                                     Text(label)
                                         .font(.system(size: 13, weight: interval == val ? .semibold : .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                         .foregroundStyle(interval == val ? p.accent : p.ink)
                                         .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 4)
                                         .padding(.vertical, 10)
                                         .background(interval == val ? p.accentSoft : p.cardMuted)
                                         .clipShape(Capsule())

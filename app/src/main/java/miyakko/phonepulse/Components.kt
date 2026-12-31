@@ -38,6 +38,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -140,6 +143,7 @@ fun SecondaryPillButton(
     selected: Boolean = false,
     danger: Boolean = false,
     enabled: Boolean = true,
+    horizontalPadding: Dp = 12.dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -161,18 +165,22 @@ fun SecondaryPillButton(
     }
     Box(
         modifier = modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.dp, borderColor, RoundedCornerShape(999.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = horizontalPadding, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (enabled) fg else fg.copy(alpha = 0.5f)
+            color = if (enabled) fg else fg.copy(alpha = 0.5f),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

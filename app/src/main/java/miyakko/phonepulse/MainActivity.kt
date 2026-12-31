@@ -969,12 +969,17 @@ private fun SettingsScreen(
         PulseCard {
             SectionHeader("同步频率", "越长越省电")
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 listOf(15, 30, 60, 120).forEach { value ->
                     val label = if (value < 60) "${value}分" else "${value / 60}小时"
                     SecondaryPillButton(
                         text = label,
                         selected = interval == value,
+                        horizontalPadding = 6.dp,
                         modifier = Modifier.weight(1f)
                     ) {
                         interval = value
