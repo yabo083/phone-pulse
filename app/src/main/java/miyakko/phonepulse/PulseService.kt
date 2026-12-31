@@ -10,14 +10,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
- * 常驻上报：vivo 等 OEM 会把后台 App 直接冻结（frozen package），WorkManager 的周期
- * 任务因此不跑。前台服务带一条低优先级常驻通知让进程保持活跃；真正决定「什么时候
- * 上报」的是 [Alarms] 的一次性唤醒，服务自己不复轮询。WorkManager 仍保留为兜底。
- *
- * 类型用 specialUse（Android 14+）：dataSync 在 Android 15 上每 24 小时只允许 6 小时，
- * 会被系统直接掐掉，而这里上报的是用户自选的手机状态，不是同步任务。
+ * 极轻常驻保活服务（防国产 ROM 冻结后台进程）：
+ * - 自身零轮询、零定时器、零 WakeLock，只在状态变化时刷新通知文案。
+ * - 用户可在设置中关闭常驻模式（类原生 ROM 下仅靠 Alarm + WorkManager 即可运行）。
  */
 class PulseService : Service() {
     override fun onCreate() {
@@ -31,18 +31,19 @@ class PulseService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!Prefs(this).paired) {
-            Alarms.cancel(this)
+        val prefs = Prefs(this)
+        if (!prefs.paired || !prefs.keepAliveService) {
+            if (!prefs.paired) Alarms.cancel(this)
             stopSelf()
             return START_NOT_STICKY
         }
-        // 服务被系统拉起（START_STICKY）或设置变更后重进：按最新配置重排节拍。
         Alarms.scheduleNext(this)
         return START_STICKY
     }
 
     override fun onDestroy() {
         running = false
+        lastText = null
         super.onDestroy()
     }
 
@@ -52,10 +53,8 @@ class PulseService : Service() {
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-
             else -> startForeground(NOTIFICATION_ID, notification)
         }
     }
@@ -67,12 +66,21 @@ class PulseService : Service() {
         @Volatile
         private var running = false
 
-        /** 最近一次写进通知栏的文案；内容没变就不重复 notify。 */
         @Volatile
         private var lastText: String? = null
 
+        fun syncRunningState(context: Context) {
+            val prefs = Prefs(context)
+            if (prefs.paired && prefs.keepAliveService) {
+                start(context)
+            } else {
+                stopServiceOnly(context)
+            }
+        }
+
         fun start(context: Context) {
-            if (!Prefs(context).paired) return
+            val prefs = Prefs(context)
+            if (!prefs.paired || !prefs.keepAliveService) return
             val intent = Intent(context, PulseService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -81,32 +89,37 @@ class PulseService : Service() {
             }
         }
 
+        fun stopServiceOnly(context: Context) {
+            context.stopService(Intent(context, PulseService::class.java))
+        }
+
         fun stop(context: Context) {
             Alarms.cancel(context)
             context.stopService(Intent(context, PulseService::class.java))
         }
 
-        /** 上报结果 → 一行通知文案。 */
-        fun outcomeText(context: Context, outcome: Sync.Outcome): String = when {
-            !outcome.ok && outcome.kind == "deferred" -> "本轮超时，${Outbox.size(context)} 条排队"
-            !outcome.ok -> "上报失败：${outcome.kind}"
-            outcome.kind == "quiet" -> "静默时段"
-            else -> statusText(context)
+        fun outcomeText(context: Context, outcome: Sync.Outcome): String {
+            val queue = Outbox.size(context)
+            return when {
+                outcome.kind == "quiet" -> "夜间静默中 · ${Prefs(context).quietEnd.toString().padStart(2, '0')}:00 恢复"
+                !outcome.ok && queue > 0 -> "等待网络恢复 · 待补发 $queue 条"
+                !outcome.ok -> "连接暂不可用 · 稍后自动重试"
+                else -> statusText(context)
+            }
         }
 
         fun statusText(context: Context): String {
             val prefs = Prefs(context)
             val queue = Outbox.size(context)
-            if (prefs.lastError.isNotEmpty()) return "上报失败：${prefs.lastError.take(48)}"
-            if (prefs.lastReportAt <= 0L) return "等待首次上报 · 队列 $queue"
-            val minutes = ((System.currentTimeMillis() - prefs.lastReportAt) / 60_000L).coerceAtLeast(0)
-            return "上次上报 ${minutes}m 前 · 队列 $queue"
+            if (prefs.lastError.isNotEmpty() && queue > 0) return "待补发 $queue 条 · 稍后自动重试"
+            if (prefs.lastReportAt <= 0L) return "守护中 · 等待首次同步"
+            val clock = Instant.ofEpochMilli(prefs.lastReportAt)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("HH:mm"))
+            val next = Alarms.nextAtClock(prefs)
+            return "守护中 · 上次 $clock · 下次 $next"
         }
 
-        /**
-         * 只在文案变化且服务仍在运行时刷新通知：闹钟每轮都来，通知不必每次重写。
-         * 服务已经不在了就什么都不做——不能让一条没有服务的「常驻」通知留在通知栏。
-         */
         fun publishStatus(context: Context, text: String) {
             if (!running || text == lastText) return
             lastText = text
@@ -117,10 +130,13 @@ class PulseService : Service() {
 
         private fun ensureChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
+            if (manager.getNotificationChannel(CHANNEL) != null) return
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "状态上报", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "保持 Phone Pulse 定时上报手机状态"
+                NotificationChannel(CHANNEL, "后台守护状态", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "保持 Phone Pulse 在后台低功耗定时同步"
                     setShowBadge(false)
+                    enableLights(false)
+                    enableVibration(false)
                 }
             )
         }

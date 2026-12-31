@@ -34,8 +34,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PhonePulse">
 
-        <!-- dataSync 在 Android 15 上 24 小时只允许 6 小时；运行时只用 specialUse，
-             dataSync 留给 Android 10-13（那些版本没有 specialUse 类型）。 -->
+        <!-- Android 14+ 使用 specialUse（无 6h/天上限），Android 10-13 回退 dataSync -->
         <service
             android:name=".PulseService"
             android:exported="false"
@@ -45,12 +44,10 @@
                 android:value="periodic phone status reporting chosen by the user (battery, screen, steps)" />
         </service>
 
-        <!-- 自己的 PendingIntent 触发，不需要别的应用发广播。 -->
         <receiver
             android:name=".PulseAlarmReceiver"
             android:exported="false" />
 
-        <!-- 开机与覆盖安装后接回服务、WorkManager 与闹钟。 -->
         <receiver
             android:name=".BootReceiver"
             android:exported="true">
@@ -63,10 +60,18 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:label="Phone Pulse">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 支持一键点击 phonepulse://pair?url=...&token=... 自动配对 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="phonepulse" android:host="pair" />
             </intent-filter>
             <intent-filter>
                 <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />

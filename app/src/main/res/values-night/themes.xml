@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PhonePulse" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0A0C0E</item>
+    </style>
+</resources>

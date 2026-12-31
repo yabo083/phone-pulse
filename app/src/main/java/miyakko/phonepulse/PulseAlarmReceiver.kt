@@ -10,9 +10,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * 闹钟醒来时就地跑一轮上报。`goAsync` 只有约 10 秒窗口，所以整轮网络操作压到 6 秒
- * 预算里：发不完就把剩下的留在队列里，下一次接着发。服务被系统杀掉、进程被 OEM
- * 冻结时这条链路照样成立——系统会为广播把进程拉起来。
+ * 一次性闹钟唤醒：6 秒预算内完成采集与推送，绝不阻塞主线程。
+ * 失败时 Sync.run 会记录指数退避，finally 排定下一次唤醒，杜绝离线死循环耗电。
  */
 class PulseAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -26,8 +25,8 @@ class PulseAlarmReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             try {
-                if (prefs.quiet(Collector.nowHabit())) {
-                    PulseService.publishStatus(app, "静默时段")
+                if (prefs.quiet(Collector.nowHour())) {
+                    PulseService.publishStatus(app, "夜间静默中 · ${prefs.quietEnd.toString().padStart(2, '0')}:00 恢复")
                 } else {
                     val outcome = Sync.run(app, budgetMs = BUDGET_MS)
                     Log.i(TAG, "alarm sync ok=${outcome.ok} kind=${outcome.kind} sent=${outcome.sent}")
@@ -35,7 +34,8 @@ class PulseAlarmReceiver : BroadcastReceiver() {
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "alarm sync failed", error)
-                PulseService.publishStatus(app, "上报失败：${error.javaClass.simpleName}")
+                prefs.recordFailure(System.currentTimeMillis(), "error", "后台同步异常，稍后重试")
+                PulseService.publishStatus(app, "等待下次重试")
             } finally {
                 Alarms.scheduleNext(app)
                 pending.finish()
@@ -45,8 +45,6 @@ class PulseAlarmReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "PhonePulseAlarm"
-
-        /** goAsync 的窗口约 10 秒，留一半给收尾与重排。 */
         private const val BUDGET_MS = 6_000L
     }
 }

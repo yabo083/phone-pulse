@@ -1,0 +1,135 @@
+import SwiftUI
+
+@main
+struct PhonePulseApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var paired: Bool = PrefsStore.shared.isPaired
+    @State private var incomingCreds: PairingCredentials? = nil
+    @State private var snapshot: PhoneSnapshot? = nil
+    @State private var healthAuthorized: Bool = false
+    @State private var syncing: Bool = false
+    @State private var toast: String = ""
+    @State private var now: Date = Date()
+    @State private var showSettings: Bool = false
+
+    init() {
+        _ = NetworkProbe.shared
+        SyncEngine.shared.registerBackgroundTasks()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if !paired {
+                    OnboardingView(incomingCreds: $incomingCreds) {
+                        paired = true
+                        SyncEngine.shared.scheduleBackgroundRefresh()
+                        HealthCollector.shared.enableBackgroundObservers()
+                        triggerSync(firstTime: true)
+                    }
+                } else {
+                    HomeView(
+                        snapshot: snapshot,
+                        healthAuthorized: healthAuthorized,
+                        syncing: syncing,
+                        toast: toast,
+                        now: now,
+                        onSyncNow: { triggerSync(firstTime: false) },
+                        onRequestHealth: { requestHealth() },
+                        onOpenSettings: { showSettings = true }
+                    )
+                    .sheet(isPresented: $showSettings) {
+                        SettingsView(
+                            snapshot: snapshot,
+                            healthAuthorized: healthAuthorized,
+                            onRequestHealth: { requestHealth() },
+                            onScheduleChanged: {
+                                SyncEngine.shared.scheduleBackgroundRefresh()
+                                now = Date()
+                            },
+                            onUnpaired: {
+                                OutboxStore.shared.clear()
+                                PrefsStore.shared.clearPairing()
+                                SyncEngine.shared.scheduleBackgroundRefresh()
+                                snapshot = nil
+                                paired = false
+                            }
+                        )
+                    }
+                }
+            }
+            .onOpenURL { url in
+                if let parsed = PairingParser.parse(url.absoluteString) {
+                    incomingCreds = parsed
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                switch phase {
+                case .active:
+                    now = Date()
+                    if paired {
+                        refreshState(forceCollect: false)
+                    }
+                case .background:
+                    if paired {
+                        SyncEngine.shared.scheduleBackgroundRefresh()
+                    }
+                default:
+                    break
+                }
+            }
+            .task {
+                if paired {
+                    HealthCollector.shared.enableBackgroundObservers()
+                    SyncEngine.shared.scheduleBackgroundRefresh()
+                    refreshState(forceCollect: true)
+                }
+            }
+        }
+    }
+
+    private func refreshState(forceCollect: Bool) {
+        Task {
+            let auth = await HealthCollector.shared.authorizationRequested()
+            await MainActor.run { healthAuthorized = auth }
+            if forceCollect || snapshot == nil || Date().timeIntervalSince(snapshot!.collectedAt) > 15 {
+                let snap = await HealthCollector.shared.collectSnapshot()
+                await MainActor.run {
+                    snapshot = snap
+                    now = Date()
+                }
+            }
+        }
+    }
+
+    private func requestHealth() {
+        Task {
+            let ok = await HealthCollector.shared.requestAuthorization()
+            let auth = await HealthCollector.shared.authorizationRequested()
+            let snap = await HealthCollector.shared.collectSnapshot()
+            await MainActor.run {
+                healthAuthorized = ok || auth
+                snapshot = snap
+                now = Date()
+            }
+        }
+    }
+
+    private func triggerSync(firstTime: Bool) {
+        guard !syncing else { return }
+        syncing = true
+        Task {
+            let snap = await HealthCollector.shared.collectSnapshot()
+            let outcome = await SyncEngine.shared.run(manual: true, preCollected: snap)
+            await MainActor.run {
+                snapshot = snap
+                now = Date()
+                toast = outcome.ok ? (firstTime ? "已连上并完成首次同步" : "已同步给机器人") : outcome.message
+                syncing = false
+            }
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            await MainActor.run { toast = "" }
+        }
+    }
+}

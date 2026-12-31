@@ -10,7 +10,10 @@
 # 让重复安装不需要人手。
 set -euo pipefail
 
-APK=${1:-app/build/outputs/apk/debug/app-debug.apk}
+APK=${1:-app/build/outputs/apk/release/app-release.apk}
+if [ ! -f "$APK" ] && [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+  APK="app/build/outputs/apk/debug/app-debug.apk"
+fi
 HOST=${ADB_HOST:-win-clip}
 SERIAL=${SERIAL:-10CF8403GA0049P}
 REMOTE=${REMOTE:-C:/Users/yabo/pp.apk}
