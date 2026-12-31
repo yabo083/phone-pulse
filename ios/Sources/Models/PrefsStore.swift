@@ -160,6 +160,11 @@ final class PrefsStore {
         set { defaults.set(newValue, forKey: "lastError") }
     }
 
+    var lastUpdateCheckAt: TimeInterval {
+        get { defaults.double(forKey: "lastUpdateCheckAt") }
+        set { defaults.set(newValue, forKey: "lastUpdateCheckAt") }
+    }
+
     var isPaired: Bool {
         !serverUrl.isEmpty && !token.isEmpty
     }

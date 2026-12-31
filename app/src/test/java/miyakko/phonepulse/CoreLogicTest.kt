@@ -80,4 +80,58 @@ class CoreLogicTest {
         assertEquals(on, gap.second)
         assertTrue((gap.second - gap.first) == (7 * 60 + 30) * 60_000L)
     }
+
+    @Test
+    fun `updater semver comparison handles prefixes and prereleases`() {
+        assertTrue(Updater.isNewerVersion("v0.3.1", "0.3.0"))
+        assertTrue(Updater.isNewerVersion("0.4.0", "0.3.9"))
+        assertTrue(Updater.isNewerVersion("1.0.0", "0.9.9"))
+        assertTrue(Updater.isNewerVersion("0.3.1", "0.3.1-beta.1"))
+        assertTrue(!Updater.isNewerVersion("0.3.0", "0.3.0"))
+        assertTrue(!Updater.isNewerVersion("0.2.9", "0.3.0"))
+        assertTrue(!Updater.isNewerVersion("0.3.1-rc.1", "0.3.1"))
+        assertTrue(!Updater.isNewerVersion("invalid", "0.3.0"))
+    }
+
+    @Test
+    fun `updater release parser picks https release apk and rejects http`() {
+        val json = """
+            {
+              "tag_name": "v0.4.0",
+              "html_url": "https://github.com/yabo083/phone-pulse/releases/tag/v0.4.0",
+              "body": "Fix battery and add updater",
+              "assets": [
+                {"name": "PhonePulse-v0.4.0-ios-unsigned.ipa", "browser_download_url": "https://github.com/yabo083/phone-pulse/releases/download/v0.4.0/app.ipa", "size": 430000},
+                {"name": "PhonePulse-v0.4.0-android-release.apk", "browser_download_url": "https://github.com/yabo083/phone-pulse/releases/download/v0.4.0/app-release.apk", "size": 1400000, "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+              ]
+            }
+        """.trimIndent()
+        val res = Updater.parseReleaseJson(json, "0.3.1")
+        assertTrue(res is Updater.CheckResult.Available)
+        val release = (res as Updater.CheckResult.Available).release
+        assertEquals("0.4.0", release.version)
+        assertEquals("https://github.com/yabo083/phone-pulse/releases/download/v0.4.0/app-release.apk", release.apkUrl)
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", release.sha256)
+        assertEquals(1400000L, release.sizeBytes)
+
+        val same = Updater.parseReleaseJson(json, "0.4.0")
+        assertTrue(same is Updater.CheckResult.UpToDate)
+
+        // Reject both http:// and untrusted https:// hosts
+        val insecureJson = """
+            {
+              "tag_name": "v0.4.0",
+              "html_url": "https://evil.example.com/phish",
+              "assets": [
+                {"name": "app-release.apk", "browser_download_url": "http://github.com/a/b.apk", "size": 1000},
+                {"name": "app2-release.apk", "browser_download_url": "https://evil.example.com/app.apk", "size": 1000}
+              ]
+            }
+        """.trimIndent()
+        val insecure = Updater.parseReleaseJson(insecureJson, "0.3.1")
+        assertTrue(insecure is Updater.CheckResult.Available)
+        val insecureRel = (insecure as Updater.CheckResult.Available).release
+        assertNull(insecureRel.apkUrl)
+        assertEquals("https://github.com/yabo083/phone-pulse/releases", insecureRel.htmlUrl)
+    }
 }

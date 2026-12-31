@@ -64,6 +64,11 @@ class Prefs(context: Context) {
         get() = sp.getString("lastErrorKind", "") ?: ""
         set(value) = sp.edit().putString("lastErrorKind", value).apply()
 
+    /** 最近一次前台检查应用更新的时间，限制自动检查最多 24 小时一次。 */
+    var lastUpdateCheckAt: Long
+        get() = sp.getLong("lastUpdateCheckAt", 0L)
+        set(value) = sp.edit().putLong("lastUpdateCheckAt", value).apply()
+
     /** 国产强冻结 ROM 默认开启常驻低功耗前台服务；类原生 ROM 可按需关闭进一步省电。 */
     var keepAliveService: Boolean
         get() = if (sp.contains("keepAliveService")) {

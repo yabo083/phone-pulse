@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1] - 2027-01-01
+
+### Added
+- **In-App Update (Android & iOS)**: Zero-background-drain update checker via GitHub Releases (at most once per 24h in foreground + manual "Check for Updates" in Settings). Android supports HTTPS GitHub-host-validated APK download with progress bar, SHA-256 digest & ZIP `AndroidManifest.xml` verification, `FileProvider` install handoff, and unknown-source permission guidance; iOS provides 1-tap IPA browser download, 1-tap IPA link copy for TrollStore/SideStore/AltStore, and Release page link.
+- **Core Logic Extraction & Unit Tests**: Extracted pure plugin logic into `lib/core.mjs` with 21 real behavioral unit tests and generic privacy scanning.
+
+### Fixed
+- **Android**: Opened generic LAN cleartext config (removing hardcoded hostnames), fixed Release signing path resolution & `apksigner` CI verification, fixed `WorkManager` fallback skip during failure streaks via persisted `nextAlarmAt`, added `BackHandler`, Health Connect R8 keep rules, and step counter concurrency/reboot safety.
+- **iOS**: Fixed iOS 16 toolbar placement compatibility, immediate `HKObserverQuery` completion callback, `BGAppRefreshTask` expiration/cancellation & `isSyncing` re-entrancy guard, overlapping sleep interval deduplication, ATS `-1022` guidance, and `@MainActor` foreground refresh.
+- **Plugin & WebUI**: Exposed latest heart rate in `phone_status`, fixed midnight `h23` formatting, reversed `screen` query limit so latest transitions are never truncated, fixed WebUI `available !== true` missing tone color, and made npm OIDC publish workflow idempotent.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

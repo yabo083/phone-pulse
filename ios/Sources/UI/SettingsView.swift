@@ -7,6 +7,7 @@ struct SettingsView: View {
 
     let snapshot: PhoneSnapshot?
     let healthAuthorized: Bool
+    @Binding var availableUpdate: AppReleaseInfo?
     let onRequestHealth: () -> Void
     let onScheduleChanged: () -> Void
     let onUnpaired: () -> Void
@@ -19,9 +20,12 @@ struct SettingsView: View {
     @State private var jsonPreview: String = "{}"
     @State private var confirmUnpair: Bool = false
     @State private var feedback: String = ""
+    @State private var updateInlineStatus: String = ""
+    @State private var checkingUpdate: Bool = false
+    @State private var sheetRelease: AppReleaseInfo? = nil
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? UpdateChecker.currentVersion
     }
 
     var body: some View {
@@ -174,6 +178,43 @@ struct SettingsView: View {
                         }
                     }
 
+                    // 3.5 应用更新
+                    PulseCard {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("应用版本")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(p.ink)
+                                Text(
+                                    availableUpdate.map { "当前 v\(appVersion) · 有新版 v\($0.version)" }
+                                        ?? (updateInlineStatus.isEmpty ? "当前 v\(appVersion)" : updateInlineStatus)
+                                )
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(availableUpdate != nil ? p.accent : p.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                if let rel = availableUpdate {
+                                    sheetRelease = rel
+                                } else {
+                                    runUpdateCheck()
+                                }
+                            } label: {
+                                Text(
+                                    checkingUpdate ? "检查中…"
+                                        : (availableUpdate.map { "升级 v\($0.version)" } ?? "检查更新")
+                                )
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(availableUpdate != nil ? p.accent : p.ink)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 8)
+                                .background(availableUpdate != nil ? p.accentSoft : p.cardMuted)
+                                .clipShape(Capsule())
+                            }
+                            .disabled(checkingUpdate)
+                        }
+                    }
+
                     // 4. 折叠高级诊断
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) { showAdvanced.toggle() }
@@ -307,6 +348,9 @@ struct SettingsView: View {
                     }
                 }
             }
+            .sheet(item: $sheetRelease) { rel in
+                UpdateReleaseSheet(release: rel)
+            }
             .alert("解除服务器配对？", isPresented: $confirmUnpair) {
                 Button("取消", role: .cancel) {}
                 Button("确定解除", role: .destructive) {
@@ -315,6 +359,118 @@ struct SettingsView: View {
                 }
             } message: {
                 Text("解除后将停止后台同步并清除本地令牌，可随时重新配对。")
+            }
+        }
+    }
+
+    private func runUpdateCheck() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        feedback = ""
+        updateInlineStatus = ""
+        Task {
+            let result = await UpdateChecker.checkLatest()
+            await MainActor.run {
+                checkingUpdate = false
+                switch result {
+                case .available(let release):
+                    PrefsStore.shared.lastUpdateCheckAt = Date().timeIntervalSince1970
+                    availableUpdate = release
+                    sheetRelease = release
+                case .upToDate:
+                    PrefsStore.shared.lastUpdateCheckAt = Date().timeIntervalSince1970
+                    availableUpdate = nil
+                    updateInlineStatus = "已是最新版本 v\(appVersion)"
+                    feedback = "当前已是最新版本 v\(appVersion)"
+                case .failure(let msg):
+                    updateInlineStatus = msg
+                    feedback = msg
+                }
+            }
+        }
+    }
+}
+
+struct UpdateReleaseSheet: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let release: AppReleaseInfo
+    @State private var copied: Bool = false
+
+    var body: some View {
+        let p = PulsePalette.forScheme(scheme)
+        let sizeText = UpdateChecker.formatBytes(release.sizeBytes)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    PulseCard {
+                        Text("发现新版本 v\(release.version)")
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundStyle(p.ink)
+                        if !sizeText.isEmpty {
+                            Text("IPA 安装包大小 \(sizeText)")
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(p.secondary)
+                                .padding(.top, 4)
+                        }
+                        Divider().padding(.vertical, 12)
+                        Text(release.notes)
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.secondary)
+                            .lineSpacing(4)
+                    }
+
+                    if let ipaUrl = release.ipaUrl {
+                        Button {
+                            openURL(ipaUrl)
+                        } label: {
+                            Text("下载新版 IPA")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(p.onAccent)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 50)
+                                .background(p.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+
+                        Button {
+                            UIPasteboard.general.string = ipaUrl.absoluteString
+                            copied = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            Text(copied ? "已复制 IPA 下载链接" : "复制 IPA 链接（供 TrollStore / SideStore 导入）")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(p.accentSoft)
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    Button {
+                        openURL(release.htmlUrl)
+                    } label: {
+                        Text("在浏览器查看 GitHub Release")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(p.cardMuted)
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(18)
+            }
+            .background(p.bg.ignoresSafeArea())
+            .navigationTitle("应用更新")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { dismiss() }
+                        .foregroundStyle(p.accent)
+                }
             }
         }
     }

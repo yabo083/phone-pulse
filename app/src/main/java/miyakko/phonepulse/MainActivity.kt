@@ -53,6 +53,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -88,6 +89,7 @@ import androidx.core.content.ContextCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -197,6 +199,10 @@ private fun PulseRoot(
     var toast by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var clockTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var availableUpdate by remember { mutableStateOf<Updater.ReleaseInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var settingsUpdateHint by remember { mutableStateOf("") }
 
     val notifyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         resumeTick += 1
@@ -214,12 +220,14 @@ private fun PulseRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 仅在前台存活时每分钟刷新相对时间显示，不浪费电量
-    LaunchedEffect(paired, resumeTick) {
+    // 仅在前台 STARTED 状态时每分钟刷新相对时间显示，退后台自动挂起零耗电
+    LaunchedEffect(paired, lifecycleOwner) {
         if (!paired) return@LaunchedEffect
-        while (true) {
-            delay(60_000L)
-            clockTick = System.currentTimeMillis()
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(60_000L)
+                clockTick = System.currentTimeMillis()
+            }
         }
     }
 
@@ -252,6 +260,23 @@ private fun PulseRoot(
         val current = snapshot
         if (current == null || System.currentTimeMillis() - current.collectedAt > 15_000L) {
             snapshot = Sync.collect(context)
+        }
+        // 仅在前台且联网时最多每 24 小时静默检查一次更新（仅成功结果写入 24h 时间戳）
+        val now = System.currentTimeMillis()
+        if (availableUpdate == null &&
+            Collector.isOnline(context) &&
+            now - prefs.lastUpdateCheckAt >= Updater.AUTO_CHECK_INTERVAL_MS
+        ) {
+            when (val res = Updater.checkLatest()) {
+                is Updater.CheckResult.Available -> {
+                    prefs.lastUpdateCheckAt = System.currentTimeMillis()
+                    availableUpdate = res.release
+                }
+                is Updater.CheckResult.UpToDate -> {
+                    prefs.lastUpdateCheckAt = System.currentTimeMillis()
+                }
+                is Updater.CheckResult.Error -> Unit
+            }
         }
     }
 
@@ -298,7 +323,37 @@ private fun PulseRoot(
             prefs = prefs,
             perms = perms,
             snapshot = snapshot,
-            onBack = { screen = "home" },
+            availableUpdate = availableUpdate,
+            checkingUpdate = checkingUpdate,
+            externalFeedback = settingsUpdateHint,
+            onCheckUpdate = {
+                if (checkingUpdate) return@SettingsScreen
+                checkingUpdate = true
+                settingsUpdateHint = ""
+                scope.launch {
+                    try {
+                        when (val res = Updater.checkLatest()) {
+                            is Updater.CheckResult.Available -> {
+                                prefs.lastUpdateCheckAt = System.currentTimeMillis()
+                                availableUpdate = res.release
+                                showUpdateDialog = true
+                            }
+                            is Updater.CheckResult.UpToDate -> {
+                                prefs.lastUpdateCheckAt = System.currentTimeMillis()
+                                availableUpdate = null
+                                settingsUpdateHint = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+                            }
+                            is Updater.CheckResult.Error -> {
+                                settingsUpdateHint = res.message
+                            }
+                        }
+                    } finally {
+                        checkingUpdate = false
+                    }
+                }
+            },
+            onOpenUpdate = { if (availableUpdate != null) showUpdateDialog = true },
+            onBack = { settingsUpdateHint = ""; screen = "home" },
             onRefreshPerms = { resumeTick += 1 },
             onScheduleChanged = {
                 PulseService.syncRunningState(context)
@@ -323,9 +378,11 @@ private fun PulseRoot(
             prefs = prefs,
             snapshot = snapshot,
             perms = perms,
+            availableUpdate = availableUpdate,
             syncing = syncing,
             toast = toast,
             nowMs = clockTick,
+            onOpenUpdate = { if (availableUpdate != null) showUpdateDialog = true },
             onSyncNow = {
                 if (syncing) return@HomeScreen
                 syncing = true
@@ -342,6 +399,15 @@ private fun PulseRoot(
                 }
             },
             onOpenSettings = { screen = "settings" }
+        )
+    }
+
+    val pendingRelease = availableUpdate
+    if (showUpdateDialog && pendingRelease != null) {
+        UpdateDialog(
+            release = pendingRelease,
+            resumeTick = resumeTick,
+            onDismiss = { showUpdateDialog = false }
         )
     }
 }
@@ -553,9 +619,11 @@ private fun HomeScreen(
     prefs: Prefs,
     snapshot: Sync.Snapshot?,
     perms: PermissionSummary?,
+    availableUpdate: Updater.ReleaseInfo?,
     syncing: Boolean,
     toast: String,
     nowMs: Long,
+    onOpenUpdate: () -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -701,6 +769,32 @@ private fun HomeScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // 发现新版本温和提示条
+        if (availableUpdate != null) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(p.accentSoft)
+                    .border(1.dp, p.accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenUpdate)
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(p.accent))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "发现新版本 v${availableUpdate.version}",
+                    style = PulseType.caption,
+                    fontWeight = FontWeight.Medium,
+                    color = p.ink,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("立即升级 ›", style = PulseType.caption, fontWeight = FontWeight.SemiBold, color = p.accent)
             }
         }
 
@@ -912,6 +1006,11 @@ private fun SettingsScreen(
     prefs: Prefs,
     perms: PermissionSummary?,
     snapshot: Sync.Snapshot?,
+    availableUpdate: Updater.ReleaseInfo?,
+    checkingUpdate: Boolean,
+    externalFeedback: String,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdate: () -> Unit,
     onBack: () -> Unit,
     onRefreshPerms: () -> Unit,
     onScheduleChanged: () -> Unit,
@@ -930,6 +1029,10 @@ private fun SettingsScreen(
     var showJsonDialog by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
+
+    LaunchedEffect(externalFeedback) {
+        feedback = externalFeedback
+    }
 
     val healthLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         onRefreshPerms()
@@ -1159,6 +1262,42 @@ private fun SettingsScreen(
 
         Spacer(Modifier.height(14.dp))
 
+        // 3.5 应用更新（手动一键检查，不打扰后台）
+        PulseCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("应用版本", style = PulseType.cardTitle, color = p.ink)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        when {
+                            availableUpdate != null -> "当前 v${BuildConfig.VERSION_NAME} · 有新版 v${availableUpdate.version}"
+                            externalFeedback.isNotEmpty() -> externalFeedback
+                            else -> "当前 v${BuildConfig.VERSION_NAME}"
+                        },
+                        style = PulseType.caption,
+                        color = if (availableUpdate != null) p.accent else p.secondary
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                SecondaryPillButton(
+                    text = when {
+                        checkingUpdate -> "检查中…"
+                        availableUpdate != null -> "升级 v${availableUpdate.version}"
+                        else -> "检查更新"
+                    },
+                    selected = availableUpdate != null,
+                    enabled = !checkingUpdate
+                ) {
+                    if (availableUpdate != null) onOpenUpdate() else onCheckUpdate()
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
         // 4. 折叠高级诊断区（保持主视图干净）
         Row(
             Modifier
@@ -1244,6 +1383,162 @@ private fun SettingsScreen(
             containerColor = p.card
         )
     }
+}
+
+@Composable
+private fun UpdateDialog(
+    release: Updater.ReleaseInfo,
+    resumeTick: Int,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val p = LocalPulsePalette.current
+    val scope = rememberCoroutineScope()
+
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var downloadedFile by remember { mutableStateOf<java.io.File?>(null) }
+    var needsInstallPerm by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+
+    // 从「允许安装未知应用」系统页返回后，若已授权则刷新状态
+    LaunchedEffect(resumeTick) {
+        if (needsInstallPerm && Updater.canInstallPackages(context)) {
+            needsInstallPerm = false
+        }
+    }
+
+    val sizeLabel = remember(release.sizeBytes) { Updater.formatBytes(release.sizeBytes) }
+
+    AlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        containerColor = p.card,
+        title = {
+            Column {
+                Text(
+                    "发现新版本 v${release.version}",
+                    color = p.ink,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (sizeLabel.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text("安装包大小 $sizeLabel", style = PulseType.micro, color = p.secondary)
+                }
+            }
+        },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.cardMuted)
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    Text(release.notes, style = PulseType.caption, color = p.secondary)
+                }
+
+                if (downloading) {
+                    Spacer(Modifier.height(14.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                        color = p.accent,
+                        trackColor = p.cardMuted
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "正在下载… ${(progress * 100).toInt()}%",
+                        style = PulseType.micro,
+                        color = p.secondary
+                    )
+                }
+
+                if (needsInstallPerm) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "首次应用内安装需要开启「允许安装未知应用」，开启后返回点「继续安装」即可。",
+                        style = PulseType.caption,
+                        color = p.amber
+                    )
+                }
+
+                if (errorMsg.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(errorMsg, style = PulseType.caption, color = p.danger)
+                }
+            }
+        },
+        dismissButton = {
+            if (!downloading) {
+                TextButton(onClick = onDismiss) { Text("稍后", color = p.secondary) }
+            }
+        },
+        confirmButton = {
+            when {
+                downloading -> {
+                    TextButton(onClick = {}, enabled = false) {
+                        Text("下载中…", color = p.secondary)
+                    }
+                }
+                needsInstallPerm -> {
+                    TextButton(onClick = { Updater.openInstallPermissionSettings(context) }) {
+                        Text("去开启权限", color = p.amber, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                downloadedFile != null -> {
+                    TextButton(onClick = {
+                        errorMsg = ""
+                        when (val r = Updater.installApk(context, downloadedFile!!)) {
+                            Updater.InstallResult.Launched -> onDismiss()
+                            Updater.InstallResult.NeedsPermission -> needsInstallPerm = true
+                            is Updater.InstallResult.Error -> errorMsg = r.message
+                        }
+                    }) {
+                        Text("继续安装", color = p.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                release.apkUrl != null -> {
+                    TextButton(onClick = {
+                        if (downloading) return@TextButton
+                        downloading = true
+                        progress = 0f
+                        errorMsg = ""
+                        scope.launch {
+                            try {
+                                when (val dl = Updater.downloadApk(context, release) { progress = it }) {
+                                    is Updater.DownloadResult.Ready -> {
+                                        downloadedFile = dl.file
+                                        when (val r = Updater.installApk(context, dl.file)) {
+                                            Updater.InstallResult.Launched -> onDismiss()
+                                            Updater.InstallResult.NeedsPermission -> needsInstallPerm = true
+                                            is Updater.InstallResult.Error -> errorMsg = r.message
+                                        }
+                                    }
+                                    is Updater.DownloadResult.Error -> errorMsg = dl.message
+                                }
+                            } finally {
+                                downloading = false
+                            }
+                        }
+                    }) {
+                        Text("下载并安装", color = p.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                else -> {
+                    TextButton(onClick = {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl)))
+                        onDismiss()
+                    }) {
+                        Text("前往下载页", color = p.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable

@@ -5,9 +5,11 @@ struct HomeView: View {
     @Environment(\.colorScheme) private var scheme
     let snapshot: PhoneSnapshot?
     let healthAuthorized: Bool
+    let availableUpdate: AppReleaseInfo?
     let syncing: Bool
     let toast: String
     let now: Date
+    let onOpenUpdate: () -> Void
     let onSyncNow: () -> Void
     let onRequestHealth: () -> Void
     let onOpenSettings: () -> Void
@@ -108,6 +110,32 @@ struct HomeView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .disabled(syncing)
+                    }
+                }
+
+                // 发现新版本温和提示条
+                if let update = availableUpdate {
+                    Button(action: onOpenUpdate) {
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(p.accent)
+                                .frame(width: 8, height: 8)
+                            Text("发现新版本 v\(update.version)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.ink)
+                            Spacer()
+                            Text("查看更新 ›")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .background(p.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(p.accent.opacity(0.35), lineWidth: 1)
+                        )
                     }
                 }
 

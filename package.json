@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-phone-status",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "ChatLuna v2 phone status plugin & ultra-low-power Android/iOS companion app (Phone Pulse): battery, sleep, steps, screen time, and WebUI widget",
   "type": "module",
   "main": "index.mjs",
