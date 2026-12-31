@@ -1,13 +1,34 @@
-name: Build Android & iOS
+name: CI
 
 on:
   push:
     branches: [master, main]
+  pull_request:
+    branches: [master, main]
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  plugin:
+    name: Plugin Check & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Syntax, tests & package dry-run
+        run: |
+          set -euo pipefail
+          npm run check
+          npm test
+          npm pack --dry-run
+
   android:
-    name: Android Release APK
+    name: Android Test & Release APK
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +39,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Run unit tests & build release APK
+      - name: Run unit tests & build Release APK
         run: gradle :app:testDebugUnitTest :app:assembleRelease
       - name: Upload Android APK
         uses: actions/upload-artifact@v4

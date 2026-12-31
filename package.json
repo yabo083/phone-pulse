@@ -1,0 +1,53 @@
+{
+  "name": "chatluna-plugin-phone-status",
+  "version": "0.3.0",
+  "description": "ChatLuna v2 phone status plugin & ultra-low-power Android/iOS companion app (Phone Pulse): battery, sleep, steps, screen time, and WebUI widget",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "web/client.js",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "@chatluna/schema": ">=2.0.0-alpha.0",
+    "@chatluna/tool": ">=2.0.0-alpha.0"
+  },
+  "scripts": {
+    "check": "node --check index.mjs && node --check web/client.js",
+    "test": "node --test test/*.test.mjs",
+    "pack:check": "npm pack --dry-run"
+  },
+  "keywords": [
+    "chatluna",
+    "chatluna-plugin",
+    "cordis",
+    "phone-status",
+    "phone-pulse",
+    "healthkit",
+    "health-connect",
+    "android",
+    "ios"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yabo083/phone-pulse.git"
+  },
+  "homepage": "https://github.com/yabo083/phone-pulse#readme",
+  "bugs": {
+    "url": "https://github.com/yabo083/phone-pulse/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

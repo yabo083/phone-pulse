@@ -439,7 +439,7 @@ private fun OnboardingScreen(
                 value = server,
                 onValueChange = { server = it; errorText = "" },
                 label = { Text("服务器地址") },
-                placeholder = { Text("例如 http://192.168.0.107:5028", color = p.tertiary, fontSize = 13.sp) },
+                placeholder = { Text("例如 http://192.168.1.100:5028", color = p.tertiary, fontSize = 13.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(14.dp),

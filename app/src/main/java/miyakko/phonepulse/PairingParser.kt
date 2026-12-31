@@ -8,7 +8,7 @@ import org.json.JSONObject
 /**
  * 傻瓜化配对解析器：支持从剪贴板或深链一次性提取服务器地址和令牌。
  * 兼容以下格式：
- * 1) phonepulse://pair?url=http://192.168.0.107:5028&token=xxxx
+ * 1) phonepulse://pair?url=http://192.168.1.100:5028&token=xxxx
  * 2) {"url":"...","token":"..."} 或 {"server":"...","token":"..."}
  * 3) 多行或空格分隔的任意文本（同时包含 http(s):// 地址与令牌）
  */

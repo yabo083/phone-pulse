@@ -61,7 +61,7 @@ struct OnboardingView: View {
                     Text("服务器地址")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(p.secondary)
-                    TextField("例如 http://192.168.0.107:5028", text: $serverUrl)
+                    TextField("例如 http://192.168.1.100:5028", text: $serverUrl)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
