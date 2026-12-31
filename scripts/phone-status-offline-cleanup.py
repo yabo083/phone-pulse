@@ -6,10 +6,11 @@ WebUI 里卸载/禁用插件时，插件自己的 dispose 会做同样的清理�
 之后补一刀。
 
 用法：
-    python3 scripts/phone-status-offline-cleanup.py [--db PATH] [--force]
+    python3 scripts/phone-status-offline-cleanup.py --db PATH [--force]
 
-默认 db=/root/chatluna/data/chatluna.db；若 chatluna.service 正在运行则拒绝执行
-（内存里的 job 缓存会把它再写回去），--force 可跳过该检查。
+`--db` 必填，没有默认路径（旧版数据表在 chatluna.db 里，请按实际部署位置传入）。
+若 chatluna.service 正在运行则拒绝执行（内存里的 job 缓存会把它再写回去），
+--force 可跳过该检查。
 """
 import argparse
 import json
@@ -40,14 +41,14 @@ def service_active() -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db", default="/root/chatluna/data/chatluna.db")
+    parser.add_argument("--db", required=True)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
 
     if not os.path.exists(args.db):
         print(f"db not found: {args.db}", file=sys.stderr)
         return 1
-    if service_active() and not args.force and args.db == "/root/chatluna/data/chatluna.db":
+    if service_active() and not args.force:
         print("chatluna.service is running; stop it first (or pass --force).", file=sys.stderr)
         return 1
 

@@ -10,6 +10,7 @@
   },
   "files": [
     "index.mjs",
+    "lib/core.mjs",
     "web/client.js",
     "README.md",
     "CHANGELOG.md",
@@ -23,7 +24,7 @@
     "@chatluna/tool": ">=2.0.0-alpha.0"
   },
   "scripts": {
-    "check": "node --check index.mjs && node --check web/client.js",
+    "check": "node --check index.mjs && node --check lib/core.mjs && node --check web/client.js",
     "test": "node --test test/*.test.mjs",
     "pack:check": "npm pack --dry-run"
   },

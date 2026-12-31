@@ -16,5 +16,5 @@ All notable changes to this project will be documented in this file.
   - Unified `UsageStatsManager` into a single-pass collector with in-memory app label caching.
   - Replaced blocking `CountDownLatch` step sensor read with non-blocking `suspendCancellableCoroutine` (450ms cap).
   - Added `WorkManager` freshness guard (`CONNECTED` constraint + 75% interval skip) and offline fast-fail outbox queuing.
-  - Enabled R8 minification, resource shrinking, and Baseline Profiles (`12 MB` debug → `1.32 MB` release APK).
+  - Enabled R8 minification and resource shrinking (`12 MB` debug → `1.32 MB` release APK).
 - **UI Redesign (Android & iOS)**: Adaptive light/dark themes, Hero status card, 2×2 metric grid, fixed overnight activity timeline, live permission refresh on resume, and collapsible advanced diagnostics.

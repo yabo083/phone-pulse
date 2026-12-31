@@ -20,6 +20,10 @@ struct SettingsView: View {
     @State private var confirmUnpair: Bool = false
     @State private var feedback: String = ""
 
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+    }
+
     var body: some View {
         let p = PulsePalette.forScheme(scheme)
         NavigationStack {
@@ -118,7 +122,7 @@ struct SettingsView: View {
                             }
                             Spacer()
                             Button(action: onRequestHealth) {
-                                Text(healthAuthorized ? "已授权" : "去开启")
+                                Text(healthAuthorized ? "已请求" : "查看健康权限")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(healthAuthorized ? p.accent : p.amber)
                                     .padding(.horizontal, 11)
@@ -192,7 +196,7 @@ struct SettingsView: View {
                             Text("服务器：\(PrefsStore.shared.serverUrl)")
                                 .font(.system(size: 12))
                                 .foregroundStyle(p.secondary)
-                            Text("离线待发队列：\(OutboxStore.shared.count) 条 · v0.3.0")
+                            Text("离线待发队列：\(OutboxStore.shared.count) 条 · v\(appVersion)")
                                 .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(p.secondary)
                                 .padding(.top, 4)
@@ -278,7 +282,7 @@ struct SettingsView: View {
             .navigationTitle("设置与权限")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                         .foregroundStyle(p.accent)
                         .fontWeight(.semibold)
@@ -297,7 +301,7 @@ struct SettingsView: View {
                     .navigationTitle("上报载荷预览")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItem(placement: .navigationBarTrailing) {
                             Button("关闭") { showJsonSheet = false }
                         }
                     }

@@ -35,6 +35,11 @@ class Prefs(context: Context) {
         get() = sp.getLong("lastAttemptAt", 0L)
         set(value) = sp.edit().putLong("lastAttemptAt", value).apply()
 
+    /** 下一次主闹钟应触发的时间（0 表示未排），供 WorkManager 判断主闹钟是否已过期。 */
+    var nextAlarmAt: Long
+        get() = sp.getLong("nextAlarmAt", 0L)
+        set(value) = sp.edit().putLong("nextAlarmAt", value).apply()
+
     var consecutiveFailures: Int
         get() = sp.getInt("consecutiveFailures", 0)
         set(value) = sp.edit().putInt("consecutiveFailures", value.coerceAtLeast(0)).apply()
@@ -104,9 +109,13 @@ class Prefs(context: Context) {
             .putString("token", "")
             .putLong("lastReportAt", 0L)
             .putLong("lastAttemptAt", 0L)
+            .putLong("nextAlarmAt", 0L)
             .putInt("consecutiveFailures", 0)
             .putString("lastError", "")
             .putString("lastErrorKind", "")
+            .putString("stepDay", "")
+            .putLong("stepLastTotal", -1L)
+            .putLong("stepAccum", 0L)
             .apply()
     }
 

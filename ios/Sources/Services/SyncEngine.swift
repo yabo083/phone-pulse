@@ -36,6 +36,9 @@ actor SyncEngine {
         return URLSession(configuration: cfg)
     }()
 
+    /// 防止 `await session.data` 挂起期间其他路径（手动 / 后台观察者 / BGTask）重入 run。
+    private var isSyncing = false
+
     func buildPayloadJSON(from snapshot: PhoneSnapshot, pretty: Bool = false) -> String? {
         let nowStr = isoFormatter.string(from: Date())
         let dayStr = dayFormatter.string(from: Date())
@@ -135,6 +138,11 @@ actor SyncEngine {
     }
 
     func run(manual: Bool = false, preCollected: PhoneSnapshot? = nil) async -> SyncOutcome {
+        guard !isSyncing else {
+            return SyncOutcome(ok: false, kind: "busy", message: "已有同步正在进行", sent: 0)
+        }
+        isSyncing = true
+        defer { isSyncing = false }
         let prefs = PrefsStore.shared
         guard prefs.isPaired else {
             return SyncOutcome(ok: false, kind: "unpaired", message: "还没有连接服务器", sent: 0)
@@ -173,6 +181,10 @@ actor SyncEngine {
 
         var sent = 0
         while !queue.isEmpty {
+            if Task.isCancelled {
+                OutboxStore.shared.write(queue)
+                return SyncOutcome(ok: false, kind: "cancelled", message: "已取消", sent: sent)
+            }
             let item = queue[0]
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
@@ -203,6 +215,9 @@ actor SyncEngine {
                 }
             } catch {
                 OutboxStore.shared.write(queue)
+                if Task.isCancelled {
+                    return SyncOutcome(ok: false, kind: "cancelled", message: "已取消", sent: sent)
+                }
                 let kind = classify(error)
                 let msg = humanHint(kind)
                 prefs.recordFailure(message: msg)
@@ -222,12 +237,19 @@ actor SyncEngine {
                 task.setTaskCompleted(success: false)
                 return
             }
+            // 正常完成与过期取消两条路径并发竞争，用一次性标志保证 setTaskCompleted 只调用一次。
+            let completed = OnceFlag()
             let work = Task {
                 let outcome = await SyncEngine.shared.run(manual: false)
-                refreshTask.setTaskCompleted(success: outcome.ok || outcome.kind == "quiet")
+                if completed.tryClaim() {
+                    refreshTask.setTaskCompleted(success: outcome.ok || outcome.kind == "quiet")
+                }
             }
             refreshTask.expirationHandler = {
                 work.cancel()
+                if completed.tryClaim() {
+                    refreshTask.setTaskCompleted(success: false)
+                }
             }
         }
     }
@@ -257,6 +279,7 @@ actor SyncEngine {
             switch ns.code {
             case NSURLErrorTimedOut: return "timeout"
             case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed: return "dns"
+            case NSURLErrorAppTransportSecurityRequiresSecureConnection: return "cleartext"
             case NSURLErrorServerCertificateUntrusted, NSURLErrorSecureConnectionFailed: return "tls"
             case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost: return "offline"
             default: break
@@ -271,9 +294,24 @@ actor SyncEngine {
         case "auth": return "令牌校验失败，请检查是否复制完整"
         case "dns": return "找不到服务器，请检查地址或确认已连上家庭网络 / 组网"
         case "tls": return "HTTPS 证书不受信任，内网可改用 http:// 地址"
+        case "cleartext": return "iOS 仅允许局域网使用 http，公网地址请改用 https://"
         case "timeout": return "连接超时，请确认服务器正在运行且网络可达"
         case "server": return "服务端暂时异常，稍后会自动重试"
         default: return "网络暂时不可用，稍后将自动重试"
         }
+    }
+}
+
+/// 一次性认领标志：保证 BGTask 的 setTaskCompleted 在正常完成与过期取消两条路径中只调用一次。
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func tryClaim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }

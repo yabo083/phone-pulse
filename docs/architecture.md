@@ -1,6 +1,6 @@
 # 手机状态上报：架构与契约
 
-版本 1，2026-11-30。实现：ChatLuna v2 插件 `/srv/chatluna/kit/external/phone-status/index.mjs` + Android App `Phone Pulse`（本仓库）。
+版本 1，2026-11-30。实现：ChatLuna v2 插件 `index.mjs` + Android App `Phone Pulse`（本仓库）。
 
 ## 1. 数据契约
 
@@ -38,7 +38,7 @@
 | `GET /phone/v1/status` | 与 `phone_status` 工具同源，供 App/面板调试 |
 | `GET /phone/v1/history?days=1..31` | 与 `phone_history` 工具同源 |
 
-- 鉴权：`Authorization: Bearer <token>` 或 `x-phone-token`，SHA-256 摘要后 `timingSafeEqual`。令牌优先级：`config.token` > `tokenFile`（默认 `/root/chatluna/data/phone-status/token`，自动生成 0600）。
+- 鉴权：`Authorization: Bearer <token>` 或 `x-phone-token`，SHA-256 摘要后 `timingSafeEqual`。令牌优先级：`config.token` > `tokenFile`（默认 `data/phone-status/token`，相对插件 baseDir，自动生成 0600）。
 - 限流：按 device 240 次/小时，内存计数表最多 64 个键，满了淘汰最旧的。
 - 入口裁剪：先看 `content-length`，再流式累计；超 64KB 立刻 `reader.cancel()` 返回 413，绝不读完再判断。
 - 事件发布：仅当有写入时 `ctx.emit('chatluna/phone-ingest', {...})`；没有订阅者不产生额外开销。
@@ -79,32 +79,32 @@
 
 参数 `days` 1-31（默认 7）。返回 `rows[]`（每天 `sleep{minutes,wake}` / `steps` / `screenMinutes` / `unlocks`）、`averages`、`missingDays[]`。行数上限 = `days`，约 2KB。
 
-工具只读、`deferred: false`（问候前需要立即拿到，不能指望模型先搜索工具）。
+工具只读、`deferred: false`，由模型按需调用（不做自动注入，见第 5 节）。
 
-## 5. 提示词块与主人绑定
+## 5. 插件能力面（当前实现）
 
-主人身份只有一条规则：`ownerIds` 填了 = 注入，留空 = 不注入。首次安装时插件从权限服务的 `authority:5 allow` 规则（WebUI「设置主人」）自动读一次，写回自己的配置（`ownerIds` + 隐藏的 `ownerInitialized`），之后不会再自动填；想关掉就把列表清空。
+`index.mjs` 只提供两个只读工具与一组上报/查询路由，**不做**提示词自动注入、不做主人绑定（无 `ownerIds` / `ownerInitialized` / `injectPrompt` / `injectGroup` / `injectMaxAgeMinutes`），也**不**改写 ChatLuna 的早晚安定时任务（无 `overrideGreetings`，不调用 `ctx.schedule`）。问候是否引用真实数据完全由模型按需调用工具决定。
 
-注入开关：`injectPrompt`（私聊，默认开）与 `injectGroup`（群聊，默认关）。群聊里只有显式打开才会看到 `[手机状态]` 块。
+### 5.1 工具
 
-注册 `context` 区块 `chatluna-phone-status`（order 40）：
+- `phone_status` / `phone_history`：只读，`deferred: false`，由模型按需调用（见第 4 节）。
+- 不注册 `context` 区块，不向系统提示词注入任何手机状态文本，也不处理主人身份规则。
 
-```
-[手机状态] 2026-11-30 20:18 上报（8 分钟前）：昨夜睡眠 6h42m（00:14-06:56）；今日步数 6420；亮屏 192 分钟；电量 82% 充电中。
-```
+### 5.2 HTTP 路由
 
-- 只对主人注入；群聊默认关闭，避免健康数据泄漏。
-- 新鲜度超过 `injectMaxAgeMinutes`（默认 240）或数据 `stale` 时不注入。
-- 文本缓存 60 秒，块长度硬上限 400 字。
+- `POST /phone/v1/ingest`：Bearer 令牌鉴权，接收上报并入库。
+- `GET /phone/v1/ping`：连通性/令牌校验。
+- `GET /phone/v1/status`、`GET /phone/v1/history?days=1..31`：与两个工具同源，供 App 与面板调试。
 
-## 5.1 早晚安定时任务提示改写
+### 5.3 WebUI 状态与小组件
 
-ChatLuna 的默认早晚安是 rhythm 插件建的 `wake` job（`key=greet:morning/night`，`action.reason` 就是唤醒提示）。插件在启动和 `chatluna/schedule-change` 时扫描这类 job，用 `ctx.schedule.update` 在 reason 后面追加：
+- 通过可选注入 `chatluna:webui` 调用 `webui.exclude('/phone')`，避免 shell 路由吞掉插件自己的 `/phone` GET。
+- 注册只读状态 `phone.status`：`get` 返回与 `phone_status` 同源的 `status()`，`refreshOn: ['chatluna/phone-ingest']`；WebUI 仪表盘订阅该状态，并在摄入事件后刷新。
+- 通过 `webui.addEntry` 加载 `web/client.js` 小组件（按 `entry` 动态加载）。
 
-- 私聊：`先用 phone_status 取主人手机状态（昨夜睡眠/亮屏、今日步数、屏幕时间、电量），问候里引用真实数字；missing 里的字段不要编造。`（重建的私聊任务 `category=rhythm`，在 WebUI「作息」分组下）
-- 群聊：只允许引用作息类数字（睡眠、步数、电量），不提应用明细与位置。
+### 5.4 可选清理脚本
 
-改写是幂等的（reason 已含 `phone_status` 就跳过），保留 key/trigger/owner，rhythm 下次 reconcile 重建后会被再次补上。开关 `overrideGreetings`（默认开）。
+`scripts/phone-status-offline-cleanup.py` 是可选的历史数据清理工具，安装与运行时都不需要它：用于从旧版 `chatluna.db` 中删除遗留的 `phone-greet:` 定时任务，并还原被追加过提示后缀的 `greet:` 任务 reason。`--db` 必填（无默认路径），`--force` 可跳过 `chatluna.service` 运行检查。
 
 ## 6. 手机端
 
@@ -135,14 +135,14 @@ ChatLuna 的默认早晚安是 rhythm 插件建的 `wake` job（`key=greet:morni
 2. 同一幂等键在任意重复投递下只产生一行，`daily` 计数单调不减。
 3. 工具输出有界：`phone_status` ≤ 约 1KB，`phone_history` ≤ 31 行、约 2KB。
 4. 数据生命周期有界：样本 30 天、日汇总 400 天，超期物理删除。
-5. 无推送数据时不影响对话：工具返回 `available:false`，提示词块返回空串，不抛错。
+5. 无推送数据时不影响对话：工具返回 `available:false`，不抛错。
 
 ## 8. 四问自审
 
 - **10MB 脏载荷**：`content-length` 先挡；分块流累计到 64KB 即取消连接并 413；进入内存的峰值不超过 64KB；不落盘、不回显。
 - **异步倒挂**：摄入只在单个事件循环内完成“解析 → 裁剪 → 批量 upsert”，没有串行外部 I/O；`daily` 合并按 `at` 单调，晚到的旧包被丢。工具读取是本地 SQLite，单次 4 条小查询。
 - **静默状态变异**：每次写入有 `updated_at` 与事件 `chatluna/phone-ingest`；同键覆盖只在 `at` 更大时发生，旧包不覆盖新包。
-- **24 小时常驻增长**：限流表 64 键硬上限；数据库有保留期清理；提示词缓存只有 1 条；工具不缓存结果集。
+- **24 小时常驻增长**：限流表 64 键硬上限；数据库有保留期清理；工具不缓存结果集。
 
 ## 9. 不在本期范围
 

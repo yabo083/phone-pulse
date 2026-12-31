@@ -41,7 +41,7 @@ targets:
         NSHealthShareUsageDescription: "Phone Pulse 读取昨夜睡眠、今日步数与心率摘要，以便在后台低功耗同步给你的 ChatLuna 机器人。"
         NSHealthUpdateUsageDescription: "Phone Pulse 仅读取健康摘要，不会写入你的健康数据。"
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: miyakko.phonepulse.pair

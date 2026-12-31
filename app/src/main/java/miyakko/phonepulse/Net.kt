@@ -35,6 +35,7 @@ object Net {
         "rate" -> "上报过于频繁，稍后会自动恢复"
         "server" -> "服务端暂时异常，稍后会自动重试"
         "deferred" -> "本次同步超时，剩余数据已排队等待下次补发"
+        "cleartext" -> "系统拦截了明文 HTTP 连接，请检查网络安全配置或改用 HTTPS 地址"
         else -> raw.ifBlank { "网络暂时不可用，稍后将自动重试" }
     }
 
@@ -84,12 +85,28 @@ object Net {
                 Result.Failure("timeout", "连接或读取超时")
             } catch (_: java.net.UnknownHostException) {
                 Result.Failure("dns", "解析不了服务器地址")
+            } catch (error: java.io.IOException) {
+                if (isCleartextBlocked(error.message)) {
+                    Result.Failure("cleartext", error.message ?: "cleartext blocked")
+                } else {
+                    Result.Failure("network", error.message ?: error.javaClass.simpleName)
+                }
+            } catch (error: SecurityException) {
+                if (isCleartextBlocked(error.message)) {
+                    Result.Failure("cleartext", error.message ?: "cleartext blocked")
+                } else {
+                    Result.Failure("network", error.message ?: error.javaClass.simpleName)
+                }
             } catch (error: Exception) {
                 Result.Failure("network", error.message ?: error.javaClass.simpleName)
             } finally {
                 connection?.disconnect()
             }
         }
+
+    /** Android 网络安全策略拦截明文 HTTP 时，异常消息通常是 "CLEARTEXT communication ... not permitted"。 */
+    private fun isCleartextBlocked(message: String?): Boolean =
+        message != null && message.contains("cleartext", ignoreCase = true)
 
     private fun errorKind(status: Int): String = when (status) {
         401, 403 -> "auth"

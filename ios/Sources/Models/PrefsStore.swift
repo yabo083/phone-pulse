@@ -65,10 +65,12 @@ enum PairingParser {
               let items = components.queryItems else {
             return nil
         }
-        let map = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, String)? in
-            guard let v = item.value else { return nil }
-            return (item.name, v)
-        })
+        // 重复参数名时首个生效、后续忽略，避免因重复 key 崩溃。
+        var map: [String: String] = [:]
+        for item in items {
+            guard let v = item.value, map[item.name] == nil else { continue }
+            map[item.name] = v
+        }
         let url = (map["url"] ?? map["server"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let token = (map["token"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !url.isEmpty, !token.isEmpty else { return nil }
@@ -300,6 +302,11 @@ final class OutboxStore {
         }
         if let data = try? JSONEncoder().encode(bounded) {
             try? data.write(to: fileURL, options: .atomic)
+            // .atomic 写入会替换文件，必须在写之后再排除 iCloud/iTunes 备份；失败不打断主流程。
+            var url = fileURL
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
             cachedCount = bounded.count
         }
     }

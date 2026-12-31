@@ -29,6 +29,7 @@ object Alarms {
         }
         val at = nextAt(prefs, System.currentTimeMillis())
         alarmManager(context).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending(context))
+        prefs.nextAlarmAt = at
         return at
     }
 
@@ -36,6 +37,7 @@ object Alarms {
         val intent = pending(context)
         alarmManager(context).cancel(intent)
         intent.cancel()
+        Prefs(context).nextAlarmAt = 0L
     }
 
     fun nextAt(prefs: Prefs, now: Long, zone: ZoneId = ZoneId.systemDefault()): Long =

@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -11,6 +12,44 @@ val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use { load(it) }
     }
+}
+
+// Release 签名来自 keystore.properties 或环境变量；任意一项非空就必须配齐，禁止静默回落 debug。
+fun releaseSigningValue(propKey: String, envKey: String): String? =
+    keystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStorePath = releaseSigningValue("storeFile", "PHONE_PULSE_KEYSTORE")
+val releaseStorePassword = releaseSigningValue("storePassword", "PHONE_PULSE_STORE_PASSWORD")
+val releaseKeyAlias = releaseSigningValue("keyAlias", "PHONE_PULSE_KEY_ALIAS")
+val releaseKeyPassword = releaseSigningValue("keyPassword", "PHONE_PULSE_KEY_PASSWORD")
+
+val releaseSigningRequested = listOf(
+    releaseStorePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword
+).any { it != null }
+
+val releaseStoreFile: File? = if (releaseSigningRequested) {
+    val missing = mutableListOf<String>()
+    if (releaseStorePath == null) missing += "storeFile (PHONE_PULSE_KEYSTORE)"
+    if (releaseStorePassword == null) missing += "storePassword (PHONE_PULSE_STORE_PASSWORD)"
+    if (releaseKeyAlias == null) missing += "keyAlias (PHONE_PULSE_KEY_ALIAS)"
+    if (missing.isNotEmpty()) {
+        error(
+            "Release 签名配置不完整，缺少: ${missing.joinToString()}。" +
+                "请补齐 keystore.properties 或环境变量 PHONE_PULSE_KEYSTORE / PHONE_PULSE_STORE_PASSWORD / " +
+                "PHONE_PULSE_KEY_ALIAS / PHONE_PULSE_KEY_PASSWORD（keyPassword 缺省回退 storePassword）。"
+        )
+    }
+    val resolved = rootProject.file(releaseStorePath!!)
+    if (!resolved.exists()) {
+        error("Release keystore not found: ${resolved.absolutePath}")
+    }
+    resolved
+} else {
+    null
 }
 
 android {
@@ -27,19 +66,11 @@ android {
 
     signingConfigs {
         create("release") {
-            val storePath = keystoreProps.getProperty("storeFile")
-                ?: System.getenv("PHONE_PULSE_KEYSTORE")
-            val storePwd = keystoreProps.getProperty("storePassword")
-                ?: System.getenv("PHONE_PULSE_STORE_PASSWORD")
-            val alias = keystoreProps.getProperty("keyAlias")
-                ?: System.getenv("PHONE_PULSE_KEY_ALIAS")
-            val keyPwd = keystoreProps.getProperty("keyPassword")
-                ?: System.getenv("PHONE_PULSE_KEY_PASSWORD")
-            if (!storePath.isNullOrBlank() && file(storePath).exists() && !storePwd.isNullOrBlank() && !alias.isNullOrBlank()) {
-                storeFile = file(storePath)
-                storePassword = storePwd
-                keyAlias = alias
-                keyPassword = keyPwd ?: storePwd
+            if (releaseStoreFile != null) {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword ?: releaseStorePassword
             }
         }
     }
@@ -55,8 +86,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val rel = signingConfigs.getByName("release")
-            signingConfig = if (rel.storeFile != null) rel else signingConfigs.getByName("debug")
+            // 仅当完全没配置签名（本地/CI 无 secrets）才回退 debug；配置了就绝不静默回落
+            signingConfig = if (releaseSigningRequested) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

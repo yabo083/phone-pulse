@@ -125,13 +125,11 @@ final class HealthCollector {
 
         for sampleType in observed {
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { _, completion, error in
-                guard error == nil else {
-                    completion()
-                    return
-                }
+                // 先立刻回调系统，避免 completion 等待同步网络请求导致观察者被限流或终止。
+                completion()
+                guard error == nil else { return }
                 Task {
                     await SyncEngine.shared.syncIfDue(trigger: "healthkit")
-                    completion()
                 }
             }
             store.execute(query)
@@ -231,7 +229,8 @@ final class HealthCollector {
         let end = Date()
         let start = end.addingTimeInterval(-36 * 3600)
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        // 按结束时间降序取最新样本，防止 limit 300 把最新记录截断；随后在本地按开始时间升序聚类。
+        let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
 
         let samples: [HKCategorySample] = await withCheckedContinuation { continuation in
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: 300, sortDescriptors: [sort]) { _, result, _ in
@@ -248,23 +247,27 @@ final class HealthCollector {
             HKCategoryValueSleepAnalysis.asleepREM.rawValue
         ]
 
-        let valid = samples.filter { asleepValues.contains($0.value) && $0.endDate > cutoff && $0.endDate > $0.startDate }
+        let valid = samples
+            .sorted { $0.startDate < $1.startDate }
+            .filter { asleepValues.contains($0.value) && $0.endDate > cutoff && $0.endDate > $0.startDate }
         guard !valid.isEmpty else { return nil }
 
-        // 将相邻间隔不超过 90 分钟的睡眠段聚成完整睡眠会话，取最长一段作为昨夜睡眠
+        // 将相邻间隔不超过 90 分钟的睡眠段聚成完整睡眠会话，取最长一段作为昨夜睡眠。
+        // 重叠样本（Apple Watch + iPhone 双源）按区间并集计时，避免重复计数。
         var clusters: [[HKCategorySample]] = []
+        var clusterEnd: Date = .distantPast
         for s in valid {
-            if var last = clusters.last, let prevEnd = last.map(\.endDate).max(),
-               s.startDate.timeIntervalSince(prevEnd) <= 90 * 60 {
-                last.append(s)
-                clusters[clusters.count - 1] = last
+            if !clusters.isEmpty, s.startDate.timeIntervalSince(clusterEnd) <= 90 * 60 {
+                clusters[clusters.count - 1].append(s)
+                if s.endDate > clusterEnd { clusterEnd = s.endDate }
             } else {
                 clusters.append([s])
+                clusterEnd = s.endDate
             }
         }
 
         func clusterDuration(_ list: [HKCategorySample]) -> TimeInterval {
-            list.reduce(0) { $0 + $1.endDate.timeIntervalSince($1.startDate) }
+            mergedSeconds(list.map { DateInterval(start: $0.startDate, end: $0.endDate) })
         }
 
         guard let best = clusters.max(by: { clusterDuration($0) < clusterDuration($1) }),
@@ -273,27 +276,51 @@ final class HealthCollector {
             return nil
         }
 
-        var stageSeconds: [String: TimeInterval] = [:]
+        var stageIntervals: [String: [DateInterval]] = [:]
         for item in best {
-            let dur = item.endDate.timeIntervalSince(item.startDate)
+            let interval = DateInterval(start: item.startDate, end: item.endDate)
             switch item.value {
             case HKCategoryValueSleepAnalysis.asleepDeep.rawValue:
-                stageSeconds["deep", default: 0] += dur
+                stageIntervals["deep", default: []].append(interval)
             case HKCategoryValueSleepAnalysis.asleepREM.rawValue:
-                stageSeconds["rem", default: 0] += dur
+                stageIntervals["rem", default: []].append(interval)
             case HKCategoryValueSleepAnalysis.asleepCore.rawValue:
-                stageSeconds["core", default: 0] += dur
+                stageIntervals["core", default: []].append(interval)
             default:
                 break
             }
         }
 
         let stages = ["deep", "rem", "core"].compactMap { key -> SleepStageItem? in
-            guard let sec = stageSeconds[key], sec >= 60 else { return nil }
+            let sec = mergedSeconds(stageIntervals[key] ?? [])
+            guard sec >= 60 else { return nil }
             return SleepStageItem(stage: key, minutes: Int((sec / 60).rounded()))
         }
 
         let totalMin = max(1, min(1440, Int((clusterDuration(best) / 60).rounded())))
         return SleepSummary(start: minStart, end: maxEnd, minutes: totalMin, stages: stages)
     }
+}
+
+/// 合并重叠或相接的区间后求和，用于多数据源睡眠样本去重。
+private func mergedSeconds(_ intervals: [DateInterval]) -> TimeInterval {
+    let ordered = intervals
+        .map { DateInterval(start: min($0.start, $0.end), end: max($0.start, $0.end)) }
+        .sorted { $0.start < $1.start }
+    var total: TimeInterval = 0
+    var current: DateInterval?
+    for interval in ordered {
+        if let cur = current {
+            if interval.start <= cur.end {
+                current = DateInterval(start: cur.start, end: max(cur.end, interval.end))
+            } else {
+                total += cur.duration
+                current = interval
+            }
+        } else {
+            current = interval
+        }
+    }
+    if let cur = current { total += cur.duration }
+    return total
 }

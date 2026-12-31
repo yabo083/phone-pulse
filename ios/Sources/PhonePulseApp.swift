@@ -86,50 +86,56 @@ struct PhonePulseApp: App {
                     refreshState(forceCollect: true)
                 }
             }
-        }
-    }
-
-    private func refreshState(forceCollect: Bool) {
-        Task {
-            let auth = await HealthCollector.shared.authorizationRequested()
-            await MainActor.run { healthAuthorized = auth }
-            if forceCollect || snapshot == nil || Date().timeIntervalSince(snapshot!.collectedAt) > 15 {
-                let snap = await HealthCollector.shared.collectSnapshot()
-                await MainActor.run {
-                    snapshot = snap
+            .task(id: scenePhase) {
+                // 仅在前台运行 60 秒时钟刷新；退后台时任务自动取消，零额外耗电。
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 60_000_000_000)
+                    if Task.isCancelled { break }
                     now = Date()
                 }
             }
         }
     }
 
-    private func requestHealth() {
+    @MainActor
+    private func refreshState(forceCollect: Bool) {
         Task {
-            let ok = await HealthCollector.shared.requestAuthorization()
             let auth = await HealthCollector.shared.authorizationRequested()
-            let snap = await HealthCollector.shared.collectSnapshot()
-            await MainActor.run {
-                healthAuthorized = ok || auth
+            healthAuthorized = auth
+            if forceCollect || snapshot == nil || Date().timeIntervalSince(snapshot!.collectedAt) > 15 {
+                let snap = await HealthCollector.shared.collectSnapshot()
                 snapshot = snap
                 now = Date()
             }
         }
     }
 
+    @MainActor
+    private func requestHealth() {
+        Task {
+            let ok = await HealthCollector.shared.requestAuthorization()
+            let auth = await HealthCollector.shared.authorizationRequested()
+            let snap = await HealthCollector.shared.collectSnapshot()
+            healthAuthorized = ok || auth
+            snapshot = snap
+            now = Date()
+        }
+    }
+
+    @MainActor
     private func triggerSync(firstTime: Bool) {
         guard !syncing else { return }
         syncing = true
         Task {
             let snap = await HealthCollector.shared.collectSnapshot()
             let outcome = await SyncEngine.shared.run(manual: true, preCollected: snap)
-            await MainActor.run {
-                snapshot = snap
-                now = Date()
-                toast = outcome.ok ? (firstTime ? "已连上并完成首次同步" : "已同步给机器人") : outcome.message
-                syncing = false
-            }
+            snapshot = snap
+            now = Date()
+            toast = outcome.ok ? (firstTime ? "已连上并完成首次同步" : "已同步给机器人") : outcome.message
+            syncing = false
             try? await Task.sleep(nanoseconds: 3_200_000_000)
-            await MainActor.run { toast = "" }
+            toast = ""
         }
     }
 }

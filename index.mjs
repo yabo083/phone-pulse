@@ -8,11 +8,23 @@
 // - 摄入端点在 /phone 前缀下，不在 /api 的 WebUI 会话鉴权里；鉴权只认本插件令牌。
 // - 只收白名单 kind，值逐字段裁剪后才入库；原始 payload 不落地、不回显。
 // - 表有保留期，定时清理；工具输出有字节/条数上限，避免把整段历史塞进上下文。
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { Schema } from '@chatluna/schema'
 import { defineTool } from '@chatluna/tool'
+import {
+  cleanEvent,
+  clockOf,
+  dayOf,
+  dayOffset,
+  headerOf,
+  keyOf,
+  localMs,
+  mergeDaily,
+  queryOf,
+  readBounded,
+  resolveToken,
+  str
+} from './lib/core.mjs'
 
 export const name = 'chatluna-phone-status'
 export const inject = ['tools', 'database', 'std:server', 'std:timer', 'std:logger']
@@ -43,8 +55,6 @@ export const Config = Schema.object({
 // 体积与频率上限：入口裁剪，绝不让大载荷进内存驻留。
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_EVENTS = 200
-const MAX_TEXT = 64
-const MAX_STAGES = 8
 const RATE_LIMIT = 240
 const RATE_WINDOW_MS = 60 * 60 * 1000
 const RATE_ENTRIES = 64
@@ -55,260 +65,10 @@ const DAILIES = new Set(['sleep', 'daily', 'workout', 'usage'])
 
 const TABLE = 'chatluna_phone_events'
 
-const num = (value, min, max) =>
-  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : undefined
-const int = (value, min, max) => {
-  const n = num(value, min, max)
-  return n === undefined ? undefined : Math.trunc(n)
-}
-const bool = (value) => (typeof value === 'boolean' ? value : undefined)
-const str = (value, max = MAX_TEXT) =>
-  typeof value === 'string' && value.trim() !== '' ? value.trim().slice(0, max) : undefined
-const instant = (value) => {
-  const ms = typeof value === 'string' || typeof value === 'number' ? Date.parse(value) : NaN
-  return Number.isFinite(ms) ? ms : undefined
-}
-
-/** 本地上报日（YYYY-MM-DD）。所有 day 字段都由它派生，不信任客户端时区算术。 */
-export function dayOf(ms, timeZone) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(new Date(ms))
-}
-
-export function clockOf(ms, timeZone) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(new Date(ms))
-}
-
-export function dayOffset(day, offset) {
-  const base = Date.parse(`${day}T12:00:00Z`)
-  if (!Number.isFinite(base)) return undefined
-  return new Date(base + offset * 86400000).toISOString().slice(0, 10)
-}
-
-/** 某时区里某天某小时对应的 epoch ms；用于「昨夜」窗口的边界。 */
-function localMs(day, hour, timeZone) {
-  const [year, month, date] = day.split('-').map(Number)
-  const target = Date.UTC(year, month - 1, date, hour, 0, 0)
-  let guess = target
-  const format = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  })
-  for (let index = 0; index < 2; index += 1) {
-    const parts = Object.fromEntries(format.formatToParts(new Date(guess)).map((part) => [part.type, Number(part.value)]))
-    const diff = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour % 24, parts.minute) - target
-    if (diff === 0) break
-    guess -= diff
-  }
-  return guess
-}
-
-/** 只保留白名单字段；未知 kind 返回 undefined，整条丢弃而不是原样入库。 */
-export function cleanEvent(raw, timeZone) {
-  if (raw === null || typeof raw !== 'object') return undefined
-  const kind = typeof raw.kind === 'string' ? raw.kind : ''
-  const at = instant(raw.at)
-  const value = raw.data
-  if (value === null || typeof value !== 'object') return undefined
-
-  if (kind === 'battery') {
-    const level = int(value.level, 0, 100)
-    if (level === undefined) return undefined
-    const cleaned = { level }
-    const charging = bool(value.charging)
-    if (charging !== undefined) cleaned.charging = charging
-    return { kind, at: at ?? Date.now(), day: dayOf(at ?? Date.now(), timeZone), value: cleaned }
-  }
-
-  if (kind === 'state') {
-    const cleaned = {}
-    for (const key of ['dnd', 'screenOn', 'batterySaver', 'airplane']) {
-      const flag = bool(value[key])
-      if (flag !== undefined) cleaned[key] = flag
-    }
-    const ringer = str(value.ringer, 16)
-    if (ringer !== undefined) cleaned.ringer = ringer
-    const network = str(value.network, 16)
-    if (network !== undefined) cleaned.network = network
-    const unlockedAt = instant(value.unlockedAt)
-    if (unlockedAt !== undefined) cleaned.unlockedAt = unlockedAt
-    if (Object.keys(cleaned).length === 0) return undefined
-    return { kind, at: at ?? Date.now(), day: dayOf(at ?? Date.now(), timeZone), value: cleaned }
-  }
-
-  if (kind === 'heart') {
-    const bpm = int(value.bpm, 20, 250)
-    if (bpm === undefined) return undefined
-    return { kind, at: at ?? Date.now(), day: dayOf(at ?? Date.now(), timeZone), value: { bpm } }
-  }
-
-  if (kind === 'location') {
-    const lat = num(value.lat, -90, 90)
-    const lon = num(value.lon, -180, 180)
-    if (lat === undefined || lon === undefined) return undefined
-    const cleaned = { lat, lon }
-    const accuracy = int(value.accuracy, 0, 100000)
-    if (accuracy !== undefined) cleaned.accuracy = accuracy
-    const place = str(value.place, MAX_TEXT)
-    if (place !== undefined) cleaned.place = place
-    return { kind, at: at ?? Date.now(), day: dayOf(at ?? Date.now(), timeZone), value: cleaned }
-  }
-
-  if (kind === 'sleep') {
-    const end = instant(value.end)
-    const start = instant(value.start)
-    if (end === undefined) return undefined
-    const startMs = start ?? end
-    if (startMs > end) return undefined
-    const minutes = int(value.minutes, 0, 24 * 60) ?? Math.round((end - startMs) / 60000)
-    const cleaned = { start: startMs, end, minutes }
-    if (Array.isArray(value.stages)) {
-      const stages = value.stages.slice(0, MAX_STAGES).flatMap((stage) => {
-        if (stage === null || typeof stage !== 'object') return []
-        const label = str(stage.stage, 16)
-        const stageMinutes = int(stage.minutes, 0, 24 * 60)
-        return label === undefined || stageMinutes === undefined ? [] : [{ stage: label, minutes: stageMinutes }]
-      })
-      if (stages.length > 0) cleaned.stages = stages
-    }
-    return { kind, at: end, day: dayOf(end, timeZone), value: cleaned }
-  }
-
-  if (kind === 'daily') {
-    const day = typeof raw.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.day) ? raw.day : undefined
-    if (day === undefined) return undefined
-    const cleaned = {}
-    const steps = int(value.steps, 0, 200000)
-    if (steps !== undefined) cleaned.steps = steps
-    const screenMinutes = int(value.screenMinutes, 0, 1440)
-    if (screenMinutes !== undefined) cleaned.screenMinutes = screenMinutes
-    const unlocks = int(value.unlocks, 0, 5000)
-    if (unlocks !== undefined) cleaned.unlocks = unlocks
-    const distanceM = int(value.distanceM, 0, 1000000)
-    if (distanceM !== undefined) cleaned.distanceM = distanceM
-    const activeMinutes = int(value.activeMinutes, 0, 1440)
-    if (activeMinutes !== undefined) cleaned.activeMinutes = activeMinutes
-    if (Object.keys(cleaned).length === 0) return undefined
-    return { kind, at: at ?? Date.now(), day, value: cleaned }
-  }
-
-  if (kind === 'screen') {
-    const on = bool(value.on)
-    if (on === undefined || at === undefined) return undefined
-    return { kind, at, day: dayOf(at, timeZone), value: { on } }
-  }
-
-  if (kind === 'usage') {
-    const day = typeof raw.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.day) ? raw.day : undefined
-    if (day === undefined || !Array.isArray(value.apps)) return undefined
-    const apps = value.apps.slice(0, 12).flatMap((app) => {
-      if (app === null || typeof app !== 'object') return []
-      const name = str(app.name, 40)
-      const minutes = int(app.minutes, 0, 1440)
-      return name === undefined || minutes === undefined ? [] : [{ name, minutes }]
-    })
-    if (apps.length === 0) return undefined
-    const cleaned = { apps }
-    const total = int(value.totalMinutes, 0, 1440)
-    if (total !== undefined) cleaned.totalMinutes = total
-    return { kind, at: at ?? Date.now(), day, value: cleaned }
-  }
-
-  if (kind === 'workout') {
-    const type = str(value.type, 24)
-    const minutes = int(value.minutes, 0, 1440)
-    if (type === undefined || minutes === undefined) return undefined
-    const cleaned = { type, minutes }
-    const calories = int(value.calories, 0, 20000)
-    if (calories !== undefined) cleaned.calories = calories
-    return { kind, at: at ?? Date.now(), day: dayOf(at ?? Date.now(), timeZone), value: cleaned }
-  }
-
-  return undefined
-}
-
-/** 幂等键：样本按 at，日汇总按 day；睡眠按入睡时刻（一天可能有多段）。 */
-function keyOf(device, event) {
-  switch (event.kind) {
-    case 'daily':
-      return `${device}:daily:${event.day}`
-    case 'usage':
-      return `${device}:usage:${event.day}`
-    case 'sleep':
-      return `${device}:sleep:${event.value.start}`
-    default:
-      return `${device}:${event.kind}:${event.at}`
-  }
-}
-
-/** 日汇总的计数是当天累计值：乱序到达时逐字段取大，避免旧包把数字改小。 */
-function mergeDaily(previous, next) {
-  const merged = { ...previous }
-  for (const [key, value] of Object.entries(next)) {
-    merged[key] = typeof merged[key] === 'number' ? Math.max(merged[key], value) : value
-  }
-  return merged
-}
-
 function digestMatches(expected, provided) {
   const a = createHash('sha256').update(expected).digest()
   const b = createHash('sha256').update(provided).digest()
   return timingSafeEqual(a, b)
-}
-
-/** 有界读取：声明长度先挡，流式累计再挡，超限立刻取消而不是读完再判断。 */
-async function readBounded(req, limit) {
-  const declared = Number(req.headers.get('content-length'))
-  if (Number.isFinite(declared) && declared > limit) throw new Error('body-too-large')
-  const stream = req.body
-  if (stream === null) return ''
-  const reader = stream.getReader()
-  const chunks = []
-  let total = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > limit) {
-        await reader.cancel().catch(() => {})
-        throw new Error('body-too-large')
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock?.()
-  }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8')
-}
-
-function resolveToken(config, baseDir) {
-  if (typeof config.token === 'string' && config.token.trim() !== '') return config.token.trim()
-  const rawFile = config.tokenFile
-  if (!rawFile) throw new Error('phone-status: token or tokenFile is required')
-  const file = isAbsolute(rawFile) ? rawFile : resolve(baseDir || process.cwd(), rawFile)
-  if (existsSync(file)) {
-    const existing = readFileSync(file, 'utf8').trim()
-    if (existing !== '') return existing
-  }
-  mkdirSync(dirname(file), { recursive: true })
-  const generated = randomBytes(24).toString('hex')
-  writeFileSync(file, `${generated}\n`, { mode: 0o600 })
-  return generated
 }
 
 function json(res, status, body) {
@@ -406,8 +166,9 @@ export function apply(ctx, config) {
 
   // ---- 摄入端点 -----------------------------------------------------------
   const authorized = (req) => {
-    const header = req.headers.get('authorization') ?? ''
-    const provided = header.startsWith('Bearer ') ? header.slice(7).trim() : (req.headers.get('x-phone-token') ?? '').trim()
+    const header = headerOf(req, 'authorization').trim()
+    const bearer = /^bearer\s+(.+)$/i.exec(header)
+    const provided = (bearer === null ? headerOf(req, 'x-phone-token') : bearer[1]).trim()
     return provided !== '' && digestMatches(token, provided)
   }
 
@@ -502,8 +263,8 @@ export function apply(ctx, config) {
 
   ctx.std.server.get('/phone/v1/history', async (req, res) => {
     if (!authorized(req)) return json(res, 401, { ok: false, error: 'unauthorized' })
-    const days = Math.min(MAX_HISTORY_DAYS, Math.max(1, Math.trunc(Number(req.query.get('days')) || 7)))
     try {
+      const days = Math.min(MAX_HISTORY_DAYS, Math.max(1, Math.trunc(Number(queryOf(req, 'days')) || 7)))
       json(res, 200, { ok: true, history: await history(days) })
     } catch (error) {
       logger.warn(`phone-status history failed: ${error?.message ?? error}`)
@@ -621,25 +382,33 @@ export function apply(ctx, config) {
       return { available: false, reason: 'no-report-yet', now: clockOf(now, timeZone), day: today }
     }
     const hourNow = Number(
-      new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hour12: false }).format(new Date(now))
+      new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(new Date(now))
     )
     const nightStart = localMs(dayOffset(today, -1), 23, timeZone)
     const nightEnd = hourNow < 7 ? now : localMs(today, 7, timeZone)
     const screenSince = localMs(dayOffset(today, -1), 20, timeZone)
-    const [batteryRow, stateRow, dailies, sleeps, screenRows, usageRows] = await Promise.all([
+    const [batteryRow, stateRow, heartRow, dailies, sleeps, screenRows, usageRows] = await Promise.all([
       latestOf(device, 'battery'),
       latestOf(device, 'state'),
+      latestOf(device, 'heart'),
       dailyRange(device, today, today),
       sleepSince(device, yesterday),
       ctx.database.get(
         TABLE,
         { device, kind: 'screen', at: { $gte: screenSince } },
-        { sort: { at: 'asc' }, limit: 160 }
+        { sort: { at: 'desc' }, limit: 200 }
       ),
       ctx.database.get(TABLE, { device, kind: 'usage', day: today }, { sort: { at: 'desc' }, limit: 1 })
     ])
-    // night 块只报昨夜窗口；睡眠缺口用更宽的 screenRows（20:00 起）判断。
-    const nightRows = screenRows.filter((row) => row.at >= nightStart && row.at <= nightEnd)
+    // 每行只解析一次；查询按时间倒序取最近 200 条，反转成升序供状态机使用。
+    const screens = screenRows
+      .map((row) => {
+        const value = JSON.parse(row.value)
+        return { at: row.at, on: value.on === true, clock: clockOf(row.at, timeZone) }
+      })
+      .reverse()
+    // night 块只报昨夜窗口；睡眠缺口用更宽的 screens（20:00 起）判断。
+    const nightRows = screens.filter((row) => row.at >= nightStart && row.at <= nightEnd)
     const lastRow = devices[0]
     const ageMinutes = Math.max(0, Math.round((now - lastRow.at) / 60000))
     const stale = now - lastRow.at > staleMs
@@ -659,6 +428,13 @@ export function apply(ctx, config) {
         minutesAgo: Math.max(0, Math.round((now - batteryRow.at) / 60000))
       }
     }
+    if (heartRow !== undefined && now - heartRow.at <= 3 * 3600000) {
+      const value = JSON.parse(heartRow.value)
+      output.heart = {
+        bpm: value.bpm,
+        minutesAgo: Math.max(0, Math.round((now - heartRow.at) / 60000))
+      }
+    }
     if (stateRow !== undefined) output.state = JSON.parse(stateRow.value)
     const sleep = pickSleep(sleeps.filter((row) => row.day >= yesterday))
     if (sleep !== undefined) output.sleepLastNight = sleep
@@ -674,18 +450,18 @@ export function apply(ctx, config) {
       const transitions = []
       for (let index = 0; index < nightRows.length; index += 1) {
         const row = nightRows[index]
-        const value = JSON.parse(row.value)
-        if (value.on === true) {
+        if (row.on) {
           lastOn = row.at
-          const next = nightRows.slice(index + 1).find((candidate) => JSON.parse(candidate.value).on === false)
-          const until = next === undefined ? nightEnd : Math.min(next.at, nightEnd)
+          let nextIndex = index + 1
+          while (nextIndex < nightRows.length && nightRows[nextIndex].on !== false) nextIndex += 1
+          const until = nextIndex >= nightRows.length ? nightEnd : Math.min(nightRows[nextIndex].at, nightEnd)
           const from = Math.max(row.at, awakeOneToSix.start)
           const to = Math.min(until, awakeOneToSix.end)
           if (to > from) awakeMinutes += Math.round((to - from) / 60000)
         } else {
           lastOff = row.at
         }
-        if (transitions.length < 12) transitions.push({ at: clockOf(row.at, timeZone), on: value.on })
+        if (transitions.length < 12) transitions.push({ at: row.clock, on: row.on })
       }
       output.night = {
         window: `${clockOf(nightStart, timeZone)}-${clockOf(nightEnd, timeZone)}`,
@@ -697,15 +473,17 @@ export function apply(ctx, config) {
       // Health Connect 没有睡眠记录时，用「夜里最长的一段熄屏」给一个明确标注来源的近似。
       if (output.sleepLastNight === undefined) {
         const hourOf = (ms) =>
-          Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hour12: false }).format(new Date(ms)))
+          Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(new Date(ms)))
         let best
-        for (let index = 0; index < screenRows.length - 1; index += 1) {
-          if (JSON.parse(screenRows[index].value).on !== false) continue
-          const start = screenRows[index].at
+        for (let index = 0; index < screens.length - 1; index += 1) {
+          if (screens[index].on !== false) continue
+          const start = screens[index].at
           const startHour = hourOf(start)
           // 只看夜里的熄屏：开始于 20:00 之后或凌晨 4 点前，醒来不晚于中午。
           if (!(startHour >= 20 || startHour <= 4)) continue
-          const next = screenRows.slice(index + 1).find((row) => JSON.parse(row.value).on === true)
+          let nextIndex = index + 1
+          while (nextIndex < screens.length && screens[nextIndex].on !== true) nextIndex += 1
+          const next = nextIndex < screens.length ? screens[nextIndex] : undefined
           if (next === undefined || hourOf(next.at) > 12) continue
           const span = next.at - start
           if (span < 60 * 60 * 1000) continue

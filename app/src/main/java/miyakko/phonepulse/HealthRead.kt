@@ -18,7 +18,7 @@ import java.time.temporal.ChronoUnit
 
 /**
  * Health Connect 读取：只取生成早晚安需要的两项——昨夜睡眠与今日步数。
- * 权限没给齐就返回 null，由上方决定不发送该事件。
+ * 一次授权检查 + 同一个客户端连接读完两项，权限没给齐直接返回 null，由上方决定不发送该事件。
  */
 object HealthRead {
     private const val TAG = "PhonePulseHealth"
@@ -27,6 +27,8 @@ object HealthRead {
         HealthPermission.getReadPermission(SleepSessionRecord::class),
         HealthPermission.getReadPermission(StepsRecord::class)
     )
+
+    data class HealthSnapshot(val sleep: JSONObject?, val steps: Long?)
 
     fun available(context: Context): Boolean =
         HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
@@ -49,13 +51,27 @@ object HealthRead {
         }
     }
 
-    /** 最近 36 小时里最长的一段睡眠；醒来时间太早的（超过 20 小时前）不算昨夜。 */
-    suspend fun lastSleep(context: Context): JSONObject? {
+    /** 一次授权检查后在同一连接上读昨夜睡眠与今日步数；未授权或不可用返回 null。 */
+    suspend fun read(context: Context): HealthSnapshot? {
         if (!granted(context)) return null
+        val health = try {
+            client(context)
+        } catch (error: Exception) {
+            Log.w(TAG, "health client unavailable", error)
+            return null
+        }
+        return HealthSnapshot(
+            sleep = readLastSleep(health),
+            steps = readStepsToday(health)
+        )
+    }
+
+    /** 最近 36 小时里最长的一段睡眠；醒来时间太早的（超过 20 小时前）不算昨夜。 */
+    private suspend fun readLastSleep(health: HealthConnectClient): JSONObject? {
         return try {
             val end = Instant.now()
             val start = end.minus(36, ChronoUnit.HOURS)
-            val response = client(context).readRecords(
+            val response = health.readRecords(
                 ReadRecordsRequest(
                     recordType = SleepSessionRecord::class,
                     timeRangeFilter = TimeRangeFilter.between(start, end)
@@ -77,12 +93,11 @@ object HealthRead {
         }
     }
 
-    suspend fun stepsToday(context: Context): Long? {
-        if (!granted(context)) return null
+    private suspend fun readStepsToday(health: HealthConnectClient): Long? {
         return try {
             val zone = ZoneId.systemDefault()
             val start = LocalDate.now(zone).atStartOfDay(zone).toInstant()
-            val response = client(context).aggregate(
+            val response = health.aggregate(
                 AggregateRequest(
                     metrics = setOf(StepsRecord.COUNT_TOTAL),
                     timeRangeFilter = TimeRangeFilter.between(start, Instant.now())

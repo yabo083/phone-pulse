@@ -15,7 +15,7 @@
 npm install chatluna-plugin-phone-status
 ```
 
-在 ChatLuna WebUI 的 **插件设置 → 手机状态** 中启用插件，配置或复制自动生成的上报令牌（默认自动生成于 `data/phone-status/token`，权限 `0600`）。
+在 ChatLuna WebUI 的 **插件设置 → 手机状态** 中启用插件，即可在设置页查看/复制上报令牌。令牌默认保存在插件 baseDir 下的 `data/phone-status/token`（权限 `0600`，不存在时自动生成），可用插件设置 `tokenFile` 覆盖路径；手动填写的 `token` 优先于令牌文件。
 
 ### 插件配置项
 
@@ -88,10 +88,41 @@ xcodebuild -project PhonePulse.xcodeproj -scheme PhonePulse -configuration Relea
 ## 5. CI/CD 与 npm OIDC 发布
 
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：每次 Push / PR 自动运行插件语法与单测、Android 单测 + Release APK、iOS Release IPA 构建。
-- [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：推送 `v*` 标签（如 `git tag v0.3.0 && git push origin v0.3.0`）后自动：
-  1. 通过 **npm OIDC Trusted Publishing**（`id-token: write`，无需配置 `NPM_TOKEN`）发布 `chatluna-plugin-phone-status` 并附带 `--provenance`；
-  2. 构建并上传 Android Release APK（支持配置仓库 Secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 进行稳定签名）与 iOS Unsigned IPA；
+- [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：推送 `v*` 标签（如 `git tag v0.3.0 && git push origin v0.3.0`）或手动 `workflow_dispatch` 后自动：
+  1. 通过 **npm OIDC Trusted Publishing**（`id-token: write`，无需配置 `NPM_TOKEN`）发布 `chatluna-plugin-phone-status` 并附带 `--provenance`；若该版本已存在于 npm 则自动跳过（幂等守卫）；
+  2. 构建并上传 Android Release APK 与 iOS Unsigned IPA；
   3. 从 `CHANGELOG.md` 提取更新说明并创建附带双端构建产物的 GitHub Release。
+
+### 首次发布与 npm Trusted Publisher 绑定
+
+OIDC 信任关系需要先在 npm 上存在包或其配置位，首次发布按以下顺序：
+
+1. 首次发布可手动执行 `npm publish --access public`（在已登录 npm 的本地环境发布当前版本）。
+2. 打开 npm 包页面 **Settings → Trusted Publisher → GitHub Actions**，填写：
+   - Owner：`yabo083`
+   - Repository：`phone-pulse`
+   - Workflow：`publish.yml`
+   - Environment：留空
+3. 也可用 `npm trust github` 命令完成同样的绑定（Owner / Repository / Workflow 同上，environment 留空）。
+4. 绑定完成后，后续只需打 `vX.Y.Z` 标签并推送（`git tag vX.Y.Z && git push origin vX.Y.Z`），即可通过 OIDC 自动发布，无需配置 `NPM_TOKEN`。
+
+注意：
+- `package.json` 的 `version` 必须与推送标签一致（`vX.Y.Z` ↔ `X.Y.Z`），否则工作流会在发布前失败。
+- 自动发布带 `--provenance` 声明来源；工作流只在 `v*` 标签或手动触发时运行，且已移除 `release: published` 触发器以避免重复发布。
+
+### Android Release 签名 Secrets
+
+仓库 **Settings → Secrets and variables → Actions** 中可选配置以下四个 Secrets（对应构建时的 `PHONE_PULSE_*` 环境变量）：
+
+| Secret | 构建环境变量 | 说明 |
+|---|---|---|
+| `ANDROID_KEYSTORE_BASE64` | `PHONE_PULSE_KEYSTORE`（解码为 `keystore/release.jks` 后导出） | Release keystore 的 Base64 内容 |
+| `ANDROID_STORE_PASSWORD` | `PHONE_PULSE_STORE_PASSWORD` | keystore 密码 |
+| `ANDROID_KEY_ALIAS` | `PHONE_PULSE_KEY_ALIAS` | 签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | `PHONE_PULSE_KEY_PASSWORD` | 签名密钥密码 |
+
+- 未配置 `ANDROID_KEYSTORE_BASE64` 时保持现有能力：不写入 keystore，Release 构建回退为 debug 签名，可直接安装测试但不适合分发。
+- 已配置 keystore 时，CI 在构建 APK 后用 Android SDK 的 `apksigner verify --print-certs` 校验签名证书 CN 不是 `Android Debug`，若仍为调试证书则直接失败并打印证书信息用于排查。
 
 ## License
 

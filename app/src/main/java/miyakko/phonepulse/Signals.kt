@@ -10,6 +10,8 @@ import android.hardware.SensorManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
@@ -22,6 +24,8 @@ import kotlin.coroutines.resume
  * - 修复夜间亮屏时间窗边界，确保晚间 22:00 后与次日白天都能对齐到最近一夜。
  */
 object Signals {
+    /** 保护 prefs 里的步数基线字段，避免并发采集互相覆盖。 */
+    private val stepMutex = Mutex()
 
     data class ScreenEvent(val at: Long, val on: Boolean)
     data class AppUse(val name: String, val minutes: Int)
@@ -103,16 +107,25 @@ object Signals {
     /** 今日步数增量；0 视为未测到增量，留空交由服务端标 missing。 */
     suspend fun todaySteps(context: Context, prefs: Prefs): Long? {
         val total = stepTotal(context) ?: return null
-        val today = LocalDate.now().toString()
-        if (prefs.stepDay != today) {
-            prefs.stepDay = today
+        return stepMutex.withLock {
+            val today = LocalDate.now().toString()
+            if (prefs.stepDay != today) {
+                prefs.stepDay = today
+                prefs.stepLastTotal = total
+                prefs.stepAccum = 0L
+                return@withLock null
+            }
+            val last = prefs.stepLastTotal
+            if (last >= 0) {
+                if (total < last) {
+                    // 设备重启导致计步器归零：不减少已累计，仅重置基线
+                    prefs.stepLastTotal = total
+                    return@withLock prefs.stepAccum.takeIf { it > 0 }
+                }
+                prefs.stepAccum += total - last
+            }
             prefs.stepLastTotal = total
-            prefs.stepAccum = 0L
-            return null
+            prefs.stepAccum.takeIf { it > 0 }
         }
-        val last = prefs.stepLastTotal
-        if (last >= 0 && total >= last) prefs.stepAccum += total - last
-        prefs.stepLastTotal = total
-        return prefs.stepAccum.takeIf { it > 0 }
     }
 }

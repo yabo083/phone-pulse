@@ -22,6 +22,9 @@ class PulseAlarmReceiver : BroadcastReceiver() {
             Alarms.cancel(app)
             return
         }
+        // 兜底：先落盘本次尝试时间并排好下一次闹钟，进程随后被杀也不会断链
+        prefs.lastAttemptAt = System.currentTimeMillis()
+        Alarms.scheduleNext(app)
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             try {

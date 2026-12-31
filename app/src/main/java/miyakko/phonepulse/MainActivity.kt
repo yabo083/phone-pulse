@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.ContextThemeWrapper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -273,19 +274,24 @@ private fun PulseRoot(
                 PulseService.syncRunningState(context)
                 Scheduler.apply(context)
                 Alarms.scheduleNext(context)
+                syncing = true
                 scope.launch {
-                    syncing = true
-                    val snap = Sync.collect(context)
-                    snapshot = snap
-                    val outcome = Sync.run(context, manual = true, preCollected = snap)
-                    clockTick = System.currentTimeMillis()
-                    toast = if (outcome.ok) "已连上并完成首次同步" else outcome.message
-                    syncing = false
+                    try {
+                        val snap = Sync.collect(context)
+                        snapshot = snap
+                        val outcome = Sync.run(context, manual = true, preCollected = snap)
+                        clockTick = System.currentTimeMillis()
+                        toast = if (outcome.ok) "已连上并完成首次同步" else outcome.message
+                    } finally {
+                        syncing = false
+                    }
                 }
             }
         )
         return
     }
+
+    BackHandler(enabled = screen != "home") { screen = "home" }
 
     when (screen) {
         "settings" -> SettingsScreen(
@@ -322,14 +328,17 @@ private fun PulseRoot(
             nowMs = clockTick,
             onSyncNow = {
                 if (syncing) return@HomeScreen
+                syncing = true
                 scope.launch {
-                    syncing = true
-                    val snap = Sync.collect(context)
-                    snapshot = snap
-                    val outcome = Sync.run(context, manual = true, preCollected = snap)
-                    clockTick = System.currentTimeMillis()
-                    toast = if (outcome.ok) "已同步给机器人" else outcome.message
-                    syncing = false
+                    try {
+                        val snap = Sync.collect(context)
+                        snapshot = snap
+                        val outcome = Sync.run(context, manual = true, preCollected = snap)
+                        clockTick = System.currentTimeMillis()
+                        toast = if (outcome.ok) "已同步给机器人" else outcome.message
+                    } finally {
+                        syncing = false
+                    }
                 }
             },
             onOpenSettings = { screen = "settings" }

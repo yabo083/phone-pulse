@@ -4,8 +4,6 @@ on:
   push:
     tags:
       - "v*"
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       publish_npm:
@@ -57,6 +55,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
+          if npm view "chatluna-plugin-phone-status@${VERSION}" version >/dev/null 2>&1; then
+            echo "chatluna-plugin-phone-status@${VERSION} already published, skipping"
+            exit 0
+          fi
           TAG="latest"
           if [[ "$VERSION" == *-* ]]; then TAG="next"; fi
           npm publish --provenance --access public --tag "$TAG"
@@ -89,6 +91,22 @@ jobs:
           fi
           VERSION="$(node -p "require('./package.json').version")"
           gradle :app:testDebugUnitTest :app:assembleRelease
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            # AGP 8.10 + minSdk 26 默认只做 v2/v3 签名，keytool -printcert -jarfile 会报 Not a signed jar file；
+            # 必须用 Android SDK 自带的 apksigner 验签。
+            SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+            APKSIGNER="$(ls -1 "$SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+            if [ -z "$APKSIGNER" ]; then
+              echo "::error::apksigner not found under ${SDK_ROOT}/build-tools" >&2
+              exit 1
+            fi
+            CERT_OUT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
+            printf '%s\n' "$CERT_OUT"
+            if printf '%s\n' "$CERT_OUT" | grep -q "CN=Android Debug"; then
+              echo "::error::Release APK is signed with the debug certificate (CN=Android Debug) even though ANDROID_KEYSTORE_BASE64 is configured; check PHONE_PULSE_KEYSTORE / store password / key alias." >&2
+              exit 1
+            fi
+          fi
           mkdir -p release-assets
           cp app/build/outputs/apk/release/app-release.apk "release-assets/PhonePulse-v${VERSION}-android-release.apk"
       - uses: actions/upload-artifact@v4

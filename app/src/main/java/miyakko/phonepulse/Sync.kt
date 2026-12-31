@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -20,6 +21,8 @@ import java.time.format.DateTimeFormatter
  */
 object Sync {
     private val mutex = Mutex()
+    /** 采集互斥：UI 的 collect 与后台 Sync.run 共用，避免并发采集传感器/Health Connect。 */
+    private val collectMutex = Mutex()
 
     data class Snapshot(
         val battery: Int? = null,
@@ -41,12 +44,17 @@ object Sync {
 
     data class Outcome(val ok: Boolean, val kind: String, val message: String, val sent: Int)
 
-    suspend fun collect(context: Context): Snapshot = withContext(Dispatchers.IO) {
+    suspend fun collect(context: Context): Snapshot = collectMutex.withLock { collectLocked(context) }
+
+    /** 加锁顺序固定：run.mutex → collectMutex；collect 不取 run.mutex。 */
+    private suspend fun collectLocked(context: Context): Snapshot = withContext(Dispatchers.IO) {
+        val prefs = Prefs(context)
         val battery = Collector.battery(context)
         val state = Collector.state(context)
         val usageBundle = Collector.collectUsageBundle(context)
-        val sleep = HealthRead.lastSleep(context)
-        val steps = HealthRead.stepsToday(context) ?: Signals.todaySteps(context, Prefs(context))
+        val health = HealthRead.read(context)
+        val sleep = health?.sleep
+        val steps = health?.steps ?: Signals.todaySteps(context, prefs)
         Snapshot(
             battery = battery?.optInt("level")?.takeIf { battery.has("level") },
             charging = if (battery?.has("charging") == true) battery.optBoolean("charging") else null,
@@ -160,7 +168,26 @@ object Sync {
         if (!prefs.paired) return Outcome(false, "unpaired", "还没有连接服务器", 0)
         if (!manual && prefs.quiet(Collector.nowHour())) return Outcome(true, "quiet", "夜间静默中，跳过上报", 0)
 
-        val snapshot = preCollected ?: collect(context)
+        val snapshot: Snapshot
+        if (preCollected != null) {
+            snapshot = preCollected
+        } else if (budgetMs > 0L) {
+            val remaining = deadline - System.currentTimeMillis()
+            val collected = if (remaining > 0L) {
+                withTimeoutOrNull(remaining) { collectMutex.withLock { collectLocked(context) } }
+            } else {
+                null
+            }
+            if (collected == null) {
+                val hint = Net.humanHint("deferred")
+                prefs.recordFailure(System.currentTimeMillis(), "deferred", hint)
+                Alarms.scheduleNext(context)
+                return Outcome(false, "deferred", hint, 0)
+            }
+            snapshot = collected
+        } else {
+            snapshot = collectMutex.withLock { collectLocked(context) }
+        }
         val events = buildEvents(snapshot)
         if (events.length() == 0) return Outcome(false, "empty", "没有可上报的状态数据", 0)
 

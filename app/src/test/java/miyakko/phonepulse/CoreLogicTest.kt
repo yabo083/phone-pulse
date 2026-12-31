@@ -44,10 +44,10 @@ class CoreLogicTest {
 
     @Test
     fun `pairing parser supports deep link json and multiline paste`() {
-        val link = PairingParser.buildShareLink("http://192.168.0.107:5028", "abc1234567890def1234")
+        val link = PairingParser.buildShareLink("http://192.0.2.10:5028", "abc1234567890def1234")
         val parsedLink = PairingParser.parse(link)
         assertNotNull(parsedLink)
-        assertEquals("http://192.168.0.107:5028", parsedLink!!.serverUrl)
+        assertEquals("http://192.0.2.10:5028", parsedLink!!.serverUrl)
         assertEquals("abc1234567890def1234", parsedLink.token)
 
         val parsedJson = PairingParser.parse("""{"server":"https://bot.example.com/","token":"mySecretToken123456"}""")
@@ -55,9 +55,9 @@ class CoreLogicTest {
         assertEquals("https://bot.example.com", parsedJson!!.serverUrl)
         assertEquals("mySecretToken123456", parsedJson.token)
 
-        val parsedMultiline = PairingParser.parse("服务器: http://10.0.0.5:5028\n令牌: a1b2c3d4e5f6g7h8i9j0")
+        val parsedMultiline = PairingParser.parse("服务器: http://192.0.2.11:5028\n令牌: a1b2c3d4e5f6g7h8i9j0")
         assertNotNull(parsedMultiline)
-        assertEquals("http://10.0.0.5:5028", parsedMultiline!!.serverUrl)
+        assertEquals("http://192.0.2.11:5028", parsedMultiline!!.serverUrl)
         assertEquals("a1b2c3d4e5f6g7h8i9j0", parsedMultiline.token)
 
         assertNull(PairingParser.parse("just random text"))

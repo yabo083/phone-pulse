@@ -24,7 +24,9 @@ function viewOf(data) {
   if (!data || data.available !== true) {
     return {
       tone: 'none',
+      toneColor: 'var(--muted-foreground)',
       label: '从未上报',
+      ageText: '',
       detail: '手机还没有推送过数据',
       battery: null,
       last: null,
